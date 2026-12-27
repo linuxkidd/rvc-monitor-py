@@ -209,5 +209,20 @@
  "homeassistant/binary_sensor/coachproxy/module-9C-connection/config": "binary_sensor_module-9C-connection",
  "homeassistant/binary_sensor/coachproxy/module-9D-fault/config": "binary_sensor_module-9D-fault",
  "homeassistant/binary_sensor/coachproxy/module-9D-connection/config": "binary_sensor_module-9D-connection",
- "homeassistant/sensor/coachproxy/housebattery2/config": "sensor_housebattery2"
+ "homeassistant/sensor/coachproxy/housebattery2/config": "sensor_housebattery2",
+ "homeassistant/light/coachproxy/5/config": "coachproxy-light-Main-Hall-5",
+ "homeassistant/light/coachproxy/18/config": "coachproxy-light-Main-TV-Accent-18",
+ "homeassistant/binary_sensor/coachproxy/load-47/config": "coachproxy-load-Fireplace-47",
+ "homeassistant/binary_sensor/coachproxy/load-61/config": "coachproxy-load-Driver-Front-Retract-61",
+ "homeassistant/binary_sensor/coachproxy/load-62/config": "coachproxy-load-Driver-Front-Extend-62",
+ "homeassistant/binary_sensor/coachproxy/load-63/config": "coachproxy-load-Passenger-Front-Retract-63",
+ "homeassistant/binary_sensor/coachproxy/load-64/config": "coachproxy-load-Passenger-Front-Extend-64",
+ "homeassistant/binary_sensor/coachproxy/load-65/config": "coachproxy-load-Driver-Rear-Retract-65",
+ "homeassistant/binary_sensor/coachproxy/load-66/config": "coachproxy-load-Driver-Rear-Extend-66",
+ "homeassistant/binary_sensor/coachproxy/load-67/config": "coachproxy-load-Passenger-Rear-Retract-67",
+ "homeassistant/binary_sensor/coachproxy/load-68/config": "coachproxy-load-Passenger-Rear-Extend-68",
+ "homeassistant/binary_sensor/coachproxy/load-69/config": "coachproxy-load-Driver-Hydraulics-69",
+ "homeassistant/binary_sensor/coachproxy/load-70/config": "coachproxy-load-Passenger-Hydraulics-70",
+ "homeassistant/binary_sensor/coachproxy/load-81/config": "coachproxy-load-Step-Extend-81",
+ "homeassistant/binary_sensor/coachproxy/load-82/config": "coachproxy-load-Step-Retract-82"
 }

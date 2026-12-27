@@ -174,28 +174,29 @@ diagnostics:
     # There is no propane on board, so the LPG sensor is an open circuit
     "48": {name: Tank Monitor, sensors: true, ignore: [73-3-8-5]}
     "89": {name: Transfer Switch, device: ATS, sensors: true}
-    "8A": {}
+    "8A": {name: Passenger Console Keypad}
     "8B": {name: AquaHot Controller, device: AquaHot, sensors: true}
-    "8C": {name: Shade Controller 8C}
-    "8D": {name: Load Controller 8D}
-    "8E": {name: Shade Controller 8E}
-    "8F": {name: Load Controller 8F}
+    "8C": {name: Main Shade Controller}
+    "8D": {name: House Load Controller}
+    "8E": {name: Cockpit Shade Controller}
+    "8F": {name: Chassis Load Controller}
     "90": {name: Climate Controller, sensors: true}
-    "91": {}
-    "92": {}
+    "91": {name: Mid Bath Keypad}
+    "92": {name: Dinette Keypad}
     "93": {name: Main Controller, sensors: true}
     "94": {name: Rear Air Conditioner, device: Rear Zone, sensors: true}
-    "95": {}
-    "96": {}
-    "97": {name: AC Load Controller}
-    "98": {}
-    "99": {}
-    "9A": {}
+    "95": {name: Entry Keypad}
+    "96": {name: Cockpit Shade Switches}
+    "97": {name: EMS Load Shed}
+    "98": {name: Rear Bath Keypad}
+    # These two are the bedroom switch panel and the 4.3 inch screen. Which is which is not known
+    "99": {name: Small Screen 99}
+    "9A": {name: Galley Keypad}
     "9B": {}
     "9C": {name: Front Air Conditioner, device: Front Zone, sensors: true}
     "9D": {name: Mid Air Conditioner, device: Mid Zone, sensors: true}
-    "9E": {}
-    "9F": {}
+    "9E": {name: Small Screen 9E}
+    "9F": {name: Main Screen}           # probably
     "B8": {}
 
 # Every load that no device below uses gets its level published here
@@ -203,6 +204,12 @@ loads:
   dgn: DC_DIMMER_STATUS_3
   topic: DC_DIMMER_STATUS_3/{instance}
   ignore: [143]
+
+# Where the load numbers come from: the diagnostics pages of the Spyder panel list
+# the outputs of each module by name. The load number is the output number
+#   G6 House Panel     + 0
+#   G6 Chassis Panel   + 60
+#   G8 Module          + 120
 
 # Loads that are a light, a switch or a fan in Home Assistant. Only these, and
 # the devices below, can be controlled.
@@ -216,6 +223,7 @@ lights:
       unique_id: coachproxy-light-Passenger-Side-Ceiling-3}
   4: {name: Driver Side Ceiling, device: Driver Side, dimmable: true,
       unique_id: coachproxy-light-Driver-Side-Ceiling-4}
+  5: {name: Main Hall, device: Main, dimmable: true, unique_id: coachproxy-light-Main-Hall-5}
   6: {name: Passenger Side Slide, device: Passenger Side, dimmable: true,
       unique_id: coachproxy-light-Passenger-Side-Slide-6}
   7: {name: Main Sconce, device: Main, dimmable: true, icon: "mdi:wall-sconce-flat",
@@ -235,6 +243,8 @@ lights:
   15: {name: Mid Bath Ceiling, device: Mid Bath, unique_id: coachproxy-light-Mid-Bath-Ceiling-15}
   16: {name: Mid Bath Vanity, device: Mid Bath, unique_id: coachproxy-light-Mid-Bath-Vanity-16}
   17: {name: Rear Bath Vanity, device: Rear Bath, unique_id: coachproxy-light-Rear-Bath-Vanity-17}
+  18: {name: Main TV Accent, device: Main, icon: "mdi:led-strip",
+       unique_id: coachproxy-light-Main-TV-Accent-18}
   19: {name: Passenger Side Accent, device: Passenger Side, icon: "mdi:led-strip",
        unique_id: coachproxy-light-Passenger-Side-Accent-19}
   20: {name: Driver Side Accent, device: Driver Side, icon: "mdi:led-strip",
@@ -426,8 +436,8 @@ entities:
          topic: BATTERY_MERGE, extra: {payload_on: 1, payload_off: 0}}
       - {component: sensor, id: housebattery, name: House Battery, icon: "mdi:battery",
          topic: BATTERY_VOLTS/House, kind: voltage}
-      # Follows the house battery closely: probably the same one, measured at another point
-      - {component: sensor, id: housebattery2, name: House 2 Battery, icon: "mdi:battery",
+      # The panel calls it "House Disc.": probably the house battery behind the disconnect switch
+      - {component: sensor, id: housebattery2, name: House Disconnect, icon: "mdi:battery",
          topic: BATTERY_VOLTS/House2, kind: voltage}
       - {component: sensor, id: chassisbattery, name: Chassis Battery, icon: "mdi:battery",
          topic: BATTERY_VOLTS/Chassis, kind: voltage}
@@ -440,6 +450,28 @@ entities:
          extra: {payload_on: "1", payload_off: "0", device_class: door}}
       - {component: sensor, id: atssource, name: Source, device: ATS, icon: "mdi:power-settings",
          topic: ATS_STATUS/SOURCE}
+
+  # Loads that are only shown. There is no way to switch them here on purpose: the
+  # slides, the step and the hydraulics can hurt someone, and the coach keeps
+  # switching the fireplace on. Most only report once they have been used.
+  - repeat:
+      - {n: 47, name: Fireplace Enabled, short: Fireplace, device: Main, icon: "mdi:fireplace"}
+      - {n: 61, name: Driver Front Slide Retracting, short: Driver-Front-Retract, device: Slides, icon: "mdi:arrow-collapse-horizontal"}
+      - {n: 62, name: Driver Front Slide Extending, short: Driver-Front-Extend, device: Slides, icon: "mdi:arrow-expand-horizontal"}
+      - {n: 63, name: Passenger Front Slide Retracting, short: Passenger-Front-Retract, device: Slides, icon: "mdi:arrow-collapse-horizontal"}
+      - {n: 64, name: Passenger Front Slide Extending, short: Passenger-Front-Extend, device: Slides, icon: "mdi:arrow-expand-horizontal"}
+      - {n: 65, name: Driver Rear Slide Retracting, short: Driver-Rear-Retract, device: Slides, icon: "mdi:arrow-collapse-horizontal"}
+      - {n: 66, name: Driver Rear Slide Extending, short: Driver-Rear-Extend, device: Slides, icon: "mdi:arrow-expand-horizontal"}
+      - {n: 67, name: Passenger Rear Slide Retracting, short: Passenger-Rear-Retract, device: Slides, icon: "mdi:arrow-collapse-horizontal"}
+      - {n: 68, name: Passenger Rear Slide Extending, short: Passenger-Rear-Extend, device: Slides, icon: "mdi:arrow-expand-horizontal"}
+      - {n: 69, name: Driver Hydraulics, short: Driver-Hydraulics, device: Slides, icon: "mdi:hydraulic-oil-level"}
+      - {n: 70, name: Passenger Hydraulics, short: Passenger-Hydraulics, device: Slides, icon: "mdi:hydraulic-oil-level"}
+      - {n: 81, name: Entry Step Extending, short: Step-Extend, device: Exterior, icon: "mdi:stairs-down"}
+      - {n: 82, name: Entry Step Retracting, short: Step-Retract, device: Exterior, icon: "mdi:stairs-up"}
+    list:
+      - {component: binary_sensor, id: "load-{n}", name: "{name}", device: "{device}", icon: "{icon}",
+         unique_id: "coachproxy-load-{short}-{n}", topic: "DC_DIMMER_STATUS_3/{n}",
+         extra: {value_template: "{{ 'ON' if value | float(0) > 0 else 'OFF' }}"}}
 
   - repeat:
       - {id: wetbaytemp, name: Wet Bay, zone: Wet Bay}

@@ -657,6 +657,17 @@ def test_every_state_topic_is_published(coach):
                 assert any(re.fullmatch(p, value) for p in patterns), (topic, key, value)
 
 
+def test_loads_that_are_only_shown(coach):
+    """Slides, step, hydraulics and fireplace have a state, and no command does anything."""
+    shown = [47, *range(61, 71), 81, 82]
+    commands = " ".join(v for e in discover(coach).values() for k, v in e.items() if "command_topic" in k)
+    for load in shown:
+        e = entity(coach, "binary_sensor/coachproxy/load-{}".format(load))
+        assert e["state_topic"] == "CP/DC_DIMMER_STATUS_3/{}".format(load)
+        assert not any("command" in key for key in e)
+        assert not re.search(r"/{}\b".format(load), commands)
+
+
 def test_dimmable_light(coach):
     light = entity(coach, "light/coachproxy/1")
     assert light["name"] == "Main Ceiling" and light["device"]["name"] == "Main"
@@ -710,7 +721,7 @@ def test_discovery_and_availability(coach):
     service.on_target(service.target, None, {}, 0)
     service.publish_discovery(coach.now)
     sent = coach.take()
-    assert len(sent) == 211 and all(t.startswith("homeassistant/") for t, _ in sent)
+    assert len(sent) == 226 and all(t.startswith("homeassistant/") for t, _ in sent)
     coach.load(1, 0)
     coach.take()
     service.publish_discovery(coach.now)
@@ -725,7 +736,7 @@ def test_discovery_and_availability(coach):
     assert coach.take() == [(status, "online")]
     service.on_target(service.target, None, {}, 0)      # the broker may have lost everything
     service.publish_discovery(coach.now)
-    assert len(coach.take()) == 212
+    assert len(coach.take()) == 227
 
 
 def test_dead_bus_at_the_start_is_offline(coach):
@@ -1508,7 +1519,7 @@ def test_fault_code_of_an_instance_and_overcurrent(modules, coach):
     modules.health["8D"] = ["4584010446FFFFFF"]         # red lamp, instance 4, point 10, failure 6
     modules.run(1)
     sent = {t: json.loads(p) for t, p in coach.take() if t.startswith("CP/DIAG")}
-    text = "Load Controller 8D: grounded circuit or overcurrent (132-4-10-6)"
+    text = "House Load Controller: grounded circuit or overcurrent (132-4-10-6)"
     assert sent["CP/DIAGNOSTICS/FAULTS"]["list"] == sent["CP/DIAGNOSTICS/OVERCURRENT"]["list"] == text
 
 
@@ -1520,7 +1531,7 @@ def test_missing_module(modules, coach):
     assert modules.shown("DIAGNOSTICS/MISSING")["state"] == "OFF"       # only the repetition
     modules.run(4)
     sent = {t: json.loads(p) for t, p in coach.take() if t.startswith(("CP/DIAG", "CP/MODULE"))}
-    assert sent["CP/DIAGNOSTICS/MISSING"] == {"state": "ON", "count": 2, "list": "Transfer Switch; Module 9A"}
+    assert sent["CP/DIAGNOSTICS/MISSING"] == {"state": "ON", "count": 2, "list": "Transfer Switch; Galley Keypad"}
     assert sent["CP/MODULE/89"]["connected"] == "OFF"
     modules.health["89"] = modules.health["9A"] = [HEALTHY]
     modules.run(1)
@@ -1573,7 +1584,7 @@ def test_diagnostic_entities(coach):
 
 @pytest.mark.parametrize("change, message", [
     (lambda m: m.update({89: {}}), "hex"), (lambda m: m.update({"8b": {}}), "hex"),
-    (lambda m: m["8A"].update(sensors=True), "name"), (lambda m: m["48"].update(ignore=["x"]), "ignore"),
+    (lambda m: m["B8"].update(sensors=True), "name"), (lambda m: m["48"].update(ignore=["x"]), "ignore"),
     (lambda m: m["48"].update(colour=1), "colour")])
 def test_mistakes_in_diagnostics(change, message):
     config = rvc2ha.load_config(TIFFIN)
