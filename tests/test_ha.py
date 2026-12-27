@@ -131,7 +131,7 @@ def test_everything_is_sent_again_after_reconnecting(coach):
     ("1FFF4", "F100000000000000", "CP/IGNITION", "off"),
     ("1FFF4", "F200000000000000", "CP/PARKBRAKE", "off"),
     ("1E210", "1E01FFFFFFFFFFFF", "CP/DIGITAL_INPUT_STATUS/30", {"position": 1, "name": "Entry Door"}),
-    ("1E210", "0701FFFFFFFFFFFF", "CP/DIGITAL_INPUT_STATUS/7", {"position": 1, "name": "Input 7"}),
+    ("1E210", "0701FFFFFFFFFFFF", "CP/DIGITAL_INPUT_STATUS/7", {"position": 1, "name": "Bed Lift Plunger"}),
     ("1FFBF", "D0FFC8700010FFFF", "CP/AC_LOAD_STATUS/208", {"state": "on", "name": "Front AC"}),
     ("1FFBF", "D0FF00700010FFFF", "CP/AC_LOAD_STATUS/208", {"state": "off", "name": "Front AC"}),
     ("1FFBF", "D0FFFD700010FFFF", "CP/AC_LOAD_STATUS/208", {"state": "shed", "name": "Front AC"}),
@@ -721,7 +721,7 @@ def test_discovery_and_availability(coach):
     service.on_target(service.target, None, {}, 0)
     service.publish_discovery(coach.now)
     sent = coach.take()
-    assert len(sent) == 226 and all(t.startswith("homeassistant/") for t, _ in sent)
+    assert len(sent) == 228 and all(t.startswith("homeassistant/") for t, _ in sent)
     coach.load(1, 0)
     coach.take()
     service.publish_discovery(coach.now)
@@ -736,7 +736,7 @@ def test_discovery_and_availability(coach):
     assert coach.take() == [(status, "online")]
     service.on_target(service.target, None, {}, 0)      # the broker may have lost everything
     service.publish_discovery(coach.now)
-    assert len(coach.take()) == 227
+    assert len(coach.take()) == 229
 
 
 def test_dead_bus_at_the_start_is_offline(coach):
