@@ -70,13 +70,14 @@ SECTIONS = {
     "status": ({"dgn", "topic"}, {"base", "value", "fields", "pass", "when", "data_prefix",
                                   "instances", "names", "na_zero", "stale", "event"} | LIMITS),
     "speed_fans": ({"topic", "speeds"}, ENTITY),
-    "covers": ({"topic", "open", "close"}, {"travel", "class", "command", "payloads"} | ENTITY),
+    "covers": ({"topic", "open", "close"}, {"travel", "estimate", "class", "command", "payloads"} | ENTITY),
     "climate": ({"topic", "thermostat"}, {"air_conditioner", "heat_load", "ambient", "steps", "command",
                                              "temperature", "range", "link", "step_up", "step_down"} | LIMITS | ENTITY),
+    "auto_off": ({"load"}, {"input", "delay", "panel", "panel_level"}),
 }
 SINGLE = {
     "loads": ({"dgn"}, {"topic", "ignore"}),
-    "shades": ({"topic"}, {"instances", "travel"}),
+    "shades": ({"topic"}, {"instances", "travel", "estimate"}),
     "panels": ({"topic", "groups"}, {"all"}),
     "transfer_switch": ({"topic", "dgn", "sources"}, set()),
     "generator": ({"command", "start", "stop"}, {"prime_time", "start_time", "stop_time"}),
@@ -180,6 +181,17 @@ def check_config(config):
         if number(seconds) is None or not 1 <= seconds <= 60:
             raise ConfigError("generator: {} must be 1 to 60 seconds".format(key))
 
+    for index, item in enumerate(config.get("auto_off", [])):
+        where = "auto_off[{}]".format(index)
+        for key, low, high in (("load", 1, 250), ("panel", 0, 250), ("input", 0, 250)):
+            if key in item and not (isinstance(item[key], int) and low <= item[key] <= high):
+                raise ConfigError("{}: {} must be {} to {}".format(where, key, low, high))
+        for key, high in (("delay", 10), ("panel_level", 100)):
+            if key in item and (number(item[key]) is None or not 0 <= item[key] <= high):
+                raise ConfigError("{}: {} must be 0 to {}".format(where, key, high))
+        if item["load"] not in config.get("lights", {}):
+            raise ConfigError("{}: load {} is not in lights".format(where, item["load"]))
+
     used = {}
     for section, loads in load_users(config):
         for load in loads:
@@ -199,8 +211,9 @@ def check_config(config):
                 raise ConfigError("load {} is used by {} and {}".format(
                     load, used.get(load) or switched.get(load), section))
             switched[load] = section
-    if used and "loads" not in config:
-        raise ConfigError("loads: missing, but needed by {}".format(sorted(set(used.values()))))
+    needed_by = set(used.values()) | ({"auto_off"} if config.get("auto_off") else set())
+    if needed_by and "loads" not in config:
+        raise ConfigError("loads: missing, but needed by {}".format(sorted(needed_by)))
 
 
 def load_users(config):
@@ -325,8 +338,12 @@ def read_value(source, message):
 
 
 class Cover:
-    """The state of a motor, estimated from how long it runs.
+    """The movement of a motor.
 
+    RV-C does not tell where these covers are, so a cover that does not move is
+    "stopped". The user can see it, and can always move it either way.
+
+    With `estimate`, it ends as "open" or "closed", judged by how long it ran.
     `out` is how far the cover can be from closed, in seconds of travel. It is
     only closed when it has run back all of that, so that one that was stopped
     halfway is not shown as closed. Without a travel time, every closing
@@ -334,13 +351,17 @@ class Cover:
     Nothing is known, and so nothing is published, until it first moves.
     """
 
-    def __init__(self, travel=None):
+    def __init__(self, travel=None, estimate=False):
         self.travel = travel
+        self.estimate = estimate
         self.out = travel or 0
         self.state = None
         self.since = None           # when the current movement started
 
     def restore(self, state):
+        if not self.estimate:
+            self.state = "stopped"
+            return
         self.state = "closed" if state == "closed" else "open"
         self.out = 0 if state == "closed" else self.travel or 0
 
@@ -352,6 +373,8 @@ class Cover:
 
     def stop(self, now, finished=False):
         """End the movement. finished: it is known to have reached the end."""
+        if not self.estimate:
+            self.state, self.since = "stopped", None
         if self.since is None:
             return self.state
         ran, self.since = now - self.since, None
@@ -373,8 +396,8 @@ class Shade(Cover):
     COMMANDS = {129: "opening", 133: "opening", 65: "closing", 69: "closing"}
     STOP = 4
 
-    def __init__(self, travel=None):
-        super().__init__(travel)
+    def __init__(self, travel=None, estimate=False):
+        super().__init__(travel, estimate)
         self.running = False
         self.until = None
 
@@ -482,7 +505,7 @@ class Engine:
         for fan in config.get("speed_fans", []):
             for load in fan["speeds"]:
                 self.load_handlers[load] = (self.speed_fan, fan)
-        self.covers = [(item, Cover(item.get("travel"))) for item in config.get("covers", [])]
+        self.covers = [(item, Cover(item.get("travel"), item.get("estimate", False))) for item in config.get("covers", [])]
         for item, cover in self.covers:
             for load in (item["open"], item["close"]):
                 self.load_handlers[load] = (self.cover, (item, cover))
@@ -514,7 +537,8 @@ class Engine:
                 return
         for item, cover in self.covers:
             if name == item["topic"]:
-                if cover.state is None and payload in ("open", "closed", "opening", "closing"):
+                if cover.state is None and payload in (
+                        "open", "closed", "opening", "closing", "stopped"):
                     cover.restore(payload)
                     self.publisher.restore(topic, cover.state, now)
                 return
@@ -650,7 +674,7 @@ class Engine:
         if instance is None or (allowed is not None and instance not in allowed):
             return None, None
         return instance, self.shades.setdefault(
-            instance, Shade(self.config["shades"].get("travel")))
+            instance, Shade(self.config["shades"].get("travel"), self.config["shades"].get("estimate", False)))
 
     def publish_shade(self, instance, state, now):
         self.publish(self.config["shades"]["topic"].format(instance=instance), state, now,
@@ -925,7 +949,8 @@ class Commander:
     # DC_DIMMER_COMMAND_2 commands
     SET_LEVEL, ON_DURATION, ON, OFF, STOP, TOGGLE, MEMORY_OFF, RAMP = 0, 1, 2, 3, 4, 5, 6, 21
     FOREVER = 255
-    TYPES = ("loads", "covers", "fans", "locks", "shades", "panels", "climate", "floors", "generator")
+    TYPES = ("loads", "covers", "fans", "locks", "shades", "panels", "climate", "floors", "auto_off",
+             "generator")
     LOCK_GAP = 2        # seconds between locks, as they draw a lot of current
 
     def __init__(self, config, send):
@@ -934,6 +959,11 @@ class Commander:
         self.send = send
         self.base = config.get("command_base", "CPCOMMAND") + "/"
         self.waiting = []       # (time, type, key, dgn, data)
+        # For auto_off, by load
+        self.steady = {}        # level, apart from what the coach does by itself
+        self.timed = {}         # when the coach switched it on for a limited time
+        self.settle = {}        # when to put it right
+        self.inputs = {}        # instance: position
         self.loads = {}
         for section in ("lights", "switches", "fans"):
             self.loads.update(config.get(section, {}))
@@ -963,8 +993,94 @@ class Commander:
         self.waiting = [item for item in self.waiting if item[0] > now]
         for _, kind, _, dgn, data in due:
             self.send(kind, dgn, data)
+        for item in self.config.get("auto_off", []):
+            if self.settle.get(item["load"], math.inf) <= now:
+                self.put_right(item, now)
         if self.generator is not None:
             self.generator.poll(now)
+
+    def due(self):
+        """When the next message must be sent."""
+        return min([item[0] for item in self.waiting] + list(self.settle.values()), default=math.inf)
+
+    # auto_off. When a door opens, the coach switches on a light for a limited
+    # time, and a panel at full brightness. It repeats this for half a second,
+    # so an answer before that makes the light flicker.
+
+    AGAIN = 2       # seconds a limited time may be seen before the door input
+
+    def auto_off_items(self, key, value):
+        return [item for item in self.config.get("auto_off", []) if key in item and item[key] == value]
+
+    def door_input(self, message, now):
+        instance, position = message.get("instance"), number(message.get("position"))
+        if position in (0, 1):
+            before, self.inputs[instance] = self.inputs.get(instance), position
+            if before == 0 and position == 1:
+                for item in self.auto_off_items("input", instance):
+                    self.door_opened(item, now)
+
+    def door_opened(self, item, now):
+        self.settle.setdefault(item["load"], now + item.get("delay", 0.6))
+
+    def light_command(self, message, now):
+        """A command on the bus, from the coach or anyone else."""
+        self.light_changed(message, message.get("command"), None, now)
+
+    def light_status(self, message, now):
+        level = number(message.get("operating status (brightness)"))
+        if level is not None and 0 <= level <= 100:
+            self.light_changed(message, message.get("last command"), round(level), now)
+
+    def light_changed(self, message, command, level, now):
+        duration = number(message.get("delay/duration"))
+        limited = number(command) == self.ON_DURATION and duration and duration < self.FOREVER
+        for item in self.auto_off_items("load", message.get("instance")):
+            if limited:
+                self.timed[item["load"]] = now
+                if "input" not in item:
+                    self.door_opened(item, now)
+            elif level is not None:     # someone switched it, which counts
+                self.steady[item["load"]] = level
+                self.timed.pop(item["load"], None)
+
+    def panel_command(self, message, now):
+        """Dim the panel each time the coach lights it."""
+        brightness = number(message.get("brightness"))
+        try:
+            panel = int(str(message.get("group")), 2)
+        except ValueError:
+            return
+        for item in self.auto_off_items("panel", panel):
+            if item["load"] in self.settle and brightness is not None \
+                    and brightness > round(item.get("panel_level", 1)):
+                self.dim_panel(item)
+
+    def dim_panel(self, item):
+        self.backlight("auto_off", item["panel"], round(item.get("panel_level", 1)))
+
+    def put_right(self, item, now):
+        """The light goes back to how it was: off, or on at the level it had.
+
+        A light that the coach did not switch on for a limited time is left alone.
+        """
+        load = item["load"]
+        del self.settle[load]
+        if now - self.timed.pop(load, -math.inf) <= item.get("delay", 0.6) + self.AGAIN:
+            before = self.steady.get(load, 0)
+            for data in self.light(load, before, before == 100) if before else [self.dimmer_data(load, self.OFF)]:
+                self.send("auto_off", "1FEDB", data)
+        if "panel" in item:
+            self.dim_panel(item)
+
+    def restore(self, topic, payload):
+        """Learn from the retained states whether a light is on."""
+        pattern = self.config.get("loads", {}).get("topic", "")
+        for item in self.config.get("auto_off", []):
+            level = number(payload)
+            if topic == "{}/{}".format(self.config.get("base", "CP"), pattern.format(instance=item["load"])) \
+                    and level is not None and 0 <= level <= 100:
+                self.steady.setdefault(item["load"], round(level))
 
     def close(self):
         if self.generator is not None:
@@ -980,8 +1096,23 @@ class Commander:
     def index(text, allowed):
         return int(text) if re.fullmatch("[0-9]{1,3}", text) and int(text) in allowed else None
 
-    def dimmer(self, kind, load, command, level=100, duration=FOREVER):
-        self.send(kind, "1FEDB", bytes([load, 0xFF, level * 2, command, duration, 0, 0xFF, 0xFF]))
+    @staticmethod
+    def dimmer_data(load, command, level=100, duration=FOREVER):
+        return bytes([load, 0xFF, level * 2, command, duration, 0, 0xFF, 0xFF])
+
+    def dimmer(self, kind, load, *command):
+        self.send(kind, "1FEDB", self.dimmer_data(load, *command))
+
+    def light(self, load, level, plain_on):
+        """The messages that switch on a light, at a level of 1 to 100."""
+        if plain_on:
+            return [self.dimmer_data(load, self.ON)]
+        # The last two make the controller keep the level
+        return [self.dimmer_data(load, self.SET_LEVEL, level), self.dimmer_data(load, self.RAMP, 0, 0),
+                self.dimmer_data(load, self.STOP, 0, 0)]
+
+    def backlight(self, kind, group, level):
+        self.send(kind, "1FED9", bytes([0xFF, group, level * 2, 0xFF, 0xFF, 0xFF, 0, 0xFF]))
 
     def load(self, rest, payload, now):
         load = self.index(rest[:-4] if rest.endswith("/dim") else rest, self.loads)
@@ -995,15 +1126,8 @@ class Commander:
         level = self.level(payload)
         if level is None:
             return False
-        if level == 0:
-            self.dimmer("loads", load, self.MEMORY_OFF)
-        elif payload == "100":
-            self.dimmer("loads", load, self.ON)
-        else:
-            self.dimmer("loads", load, self.SET_LEVEL, level)
-            # Makes the controller keep the level
-            self.dimmer("loads", load, self.RAMP, 0, 0)
-            self.dimmer("loads", load, self.STOP, 0, 0)
+        for data in self.light(load, level, payload == "100") if level else [self.dimmer_data(load, self.MEMORY_OFF)]:
+            self.send("loads", "1FEDB", data)
         if "ac_load" in self.loads[load]:
             self.send("loads", "1FFBE", bytes([
                 self.loads[load]["ac_load"], 0xFF, 200 if level else 0, 0x80, 0, 0, 0, 0]))
@@ -1077,7 +1201,7 @@ class Commander:
         group, level = self.index(rest, self.config.get("panels", {}).get("groups", [])), self.level(payload)
         if group is None or level is None:
             return False
-        self.send("panels", "1FED9", bytes([0xFF, group, level * 2, 0xFF, 0xFF, 0xFF, 0, 0xFF]))
+        self.backlight("panels", group, level)
         return True
 
     def zone(self, prefix, rest):
@@ -1185,7 +1309,8 @@ class Discovery:
                 self.cover_commands("WINDOW_SHADE/{}".format(shade),
                                     ["{} {}".format(shade, code) for code in (133, 69, 4)]),
                 state_topic=self.state(shades["topic"].format(instance=shade)),
-                device_class="shutter", optimistic="true"))
+                device_class="shutter",
+                **({} if shades.get("estimate") else {"optimistic": self.BOTH_WAYS})))
         for item in self.config.get("speed_fans", []):
             if "name" in item:
                 self.speed_fan(item)
@@ -1259,6 +1384,10 @@ class Discovery:
             entity.update(payload_on=100, payload_off=0)
         self.add("light", item, default_id, entity)
 
+    # Without this, Home Assistant takes "stopped" after "closing" for closed,
+    # and disables the close button
+    BOTH_WAYS = "true"
+
     def cover_commands(self, topic, payloads):
         return dict(zip(("payload_open", "payload_close", "payload_stop"), payloads),
                     command_topic=self.command(topic))
@@ -1275,6 +1404,8 @@ class Discovery:
         entity["state_topic"] = self.state(item["topic"])
         if "class" in item:
             entity["device_class"] = item["class"]
+        if not item.get("estimate"):
+            entity["optimistic"] = self.BOTH_WAYS
         self.add("cover", item, item["topic"].lower().replace("/", "-"), entity)
 
     def speed_fan(self, item):
@@ -1419,6 +1550,8 @@ class Service:
                     log("Not carried out: {} {!r}".format(*payload))
             else:
                 self.engine.restore(*payload, now)
+                if self.commander is not None:
+                    self.commander.restore(*payload)
             return
         try:
             message = json.loads(payload)
@@ -1447,11 +1580,12 @@ class Service:
     def run(self):
         next_poll = self.clock()
         while self.running:
+            due = min(next_poll, self.commander.due()) if self.commander is not None else next_poll
             try:
-                self.handle(self.events.get(timeout=0.25), self.clock())
+                self.handle(self.events.get(timeout=max(due - self.clock(), 0)), self.clock())
             except queue.Empty:
                 pass
-            if self.clock() >= next_poll:
+            if self.clock() >= due:
                 self.engine.poll(self.clock())
                 if self.commander is not None:
                     self.commander.poll(self.clock())
@@ -1477,7 +1611,8 @@ def parse_args(argv=None):
     parser.add_argument("--rvc-cafile", help="CA certificate file. Turns on TLS")
     parser.add_argument("--ha-cafile", help="CA certificate file. Turns on TLS")
     parser.add_argument("--shadow", metavar="PREFIX",
-                        help="For comparing: put PREFIX/ before every topic, and do not retain")
+                        help="For comparing: put PREFIX/ before every topic, and do not retain. "
+                        "The types given with --commands are still carried out")
     parser.add_argument("--commands", default="", metavar="TYPES",
                         help="Carry out these types of commands: a comma separated list of "
                         + ", ".join(Commander.TYPES) + ". 'all' is all but the generator, "
@@ -1494,8 +1629,8 @@ def parse_args(argv=None):
         args.commands = args.commands - {"all"} | set(Commander.TYPES) - {"generator"}
     if args.commands - set(Commander.TYPES):
         parser.error("--commands: unknown " + ", ".join(sorted(args.commands - set(Commander.TYPES))))
-    if args.commands and (args.shadow or args.dry_run):
-        parser.error("--commands cannot be used with --shadow or --dry-run")
+    if args.commands and args.dry_run:
+        parser.error("--commands cannot be used with --dry-run")
     return args
 
 
@@ -1549,6 +1684,11 @@ def main(argv=None):
         engine.step = commander.step
         for floor in engine.targets.values():
             floor.controlled = "floors" in args.commands
+        if config.get("auto_off"):
+            engine.on(config["loads"]["dgn"], commander.light_status)
+            engine.on("DC_DIMMER_COMMAND_2", commander.light_command)
+            engine.on("DIGITAL_INPUT_STATUS", commander.door_input)
+            engine.on("GENERIC_INDICATOR_COMMAND", commander.panel_command)
         if commander.generator is not None:
             engine.on("GENERATOR_STATUS_1", commander.generator.status)
     service = Service(engine, source, target, args.topic, discovery=discovery,

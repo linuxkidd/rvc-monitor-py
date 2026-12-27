@@ -103,9 +103,18 @@ engine: add it with `--commands all,generator`. They are sent through `rvc2mqtt.
 `--transmit commands`. Only devices in the coach file can be controlled. `--log-commands` reports what would
 be sent for the other types.
 
+To replace another program step by step, use `--shadow TEST --log-commands --commands loads`: the states still
+go to `TEST/`, but the commands for loads are carried out. Stop the other program from handling them first, or
+each command is sent twice, and a toggle undoes itself.
+
 Some coaches only have a few fixed temperatures for the floor heat. You can still choose any temperature
 between them: the program then switches the coach between the two steps around it. Only one program may do
 this, so stop the floor heat control of CoachProxy before you use `--commands floors`.
+
+Some coaches light an entry light and its switch panel at full brightness when the door opens. If you do not
+like that, list the light under `auto_off` in the coach file and add `--commands auto_off`: it is switched off
+again after 0.6 seconds, or put back to its earlier level when it was on already. This is optional, and lights
+that you switch on yourself stay on.
 
 Contributions of definition files for other coaches are welcome.
 

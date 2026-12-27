@@ -197,13 +197,41 @@ def test_speed_fan(coach):
     assert [p for t, p in coach.take() if t == "CP/CEILINGFAN"] == ["1", "2", "0"]
 
 
-def test_cover_ends_open_or_closed(coach):
-    coach.load(44, 0)
-    assert coach.take() == []       # not known before it moves
-    for load, level in ((43, 100), (43, 100), (43, 0), (44, 100), (44, 0), (43, 0)):
+@pytest.mark.parametrize("topic, up, down", [
+    ("LIFT/0", 43, 44), ("LIFT/1", 41, 42), ("WINDOW_SHADE/1", 77, 78), ("WINDOW_SHADE/2", 79, 80),
+    ("AWNING/121", 121, 122)])
+def test_cover_ends_stopped(coach, topic, up, down):
+    """Its position is not known, so Home Assistant must keep offering both directions."""
+    for load, level in ((down, 0), (up, 100), (up, 100), (up, 0), (down, 100), (down, 0), (up, 0)):
         coach.load(load, level)
         coach.now += 30
-    assert coach.take() == [("CP/LIFT/0", s) for s in ("opening", "open", "closing", "closed")]
+    assert coach.take() == [("CP/" + topic, s) for s in ("stopped", "opening", "stopped", "closing", "stopped")]
+
+
+def test_vent_lid_ends_open_or_closed(coach):
+    coach.load(27, 0)
+    assert coach.take() == []       # not known before it moves
+    for load, level in ((26, 100), (26, 100), (26, 0), (27, 100), (27, 0), (26, 0)):
+        coach.load(load, level)
+        coach.now += 10
+    assert coach.take() == [("CP/VENT/1", s) for s in ("opening", "open", "closing", "closed")]
+
+
+def test_only_covers_without_a_known_state_always_offer_both_directions():
+    covers = {topic.split("/")[-2]: entity for topic, entity in rvc2ha.Discovery(
+        rvc2ha.load_config(TIFFIN)).entities().items() if topic.startswith("homeassistant/cover/")}
+    assert len(covers) == 19
+    assert {name for name, entity in covers.items() if entity.get("optimistic") != "true"} == {
+        "vents-1", "vents-2", "vents-3"}
+
+
+@pytest.fixture
+def estimating(coach):
+    """A coach that estimates the position of the awning."""
+    for item, cover in coach.engine.covers:
+        if item["topic"] == "AWNING/121":
+            cover.estimate = True
+    return coach
 
 
 def awning(coach, *moves):
@@ -226,11 +254,12 @@ def awning(coach, *moves):
     ((-30, 7, -3), "open"),
     ((-30, 40, -30), "closed"),         # it cannot go out further than all the way
 ])
-def test_cover_stopped_halfway_is_not_closed(coach, moves, state):
-    assert awning(coach, *moves) == state
+def test_cover_stopped_halfway_is_not_closed(estimating, moves, state):
+    assert awning(estimating, *moves) == state
 
 
-def test_cover_that_reverses_without_stopping(coach):
+def test_cover_that_reverses_without_stopping(estimating):
+    coach = estimating
     awning(coach, -30)
     coach.load(121, 100)
     coach.now += 10
@@ -241,29 +270,30 @@ def test_cover_that_reverses_without_stopping(coach):
     assert coach.take()[-1] == ("CP/AWNING/121", "open")
 
 
-def test_restored_closed_cover(coach):
+def test_restored_closed_cover(estimating):
+    coach = estimating
     coach.engine.restore("CP/AWNING/121", "closed", coach.now)
     assert awning(coach, 5, -5) == "closed"
 
 
-def test_shade_stopped_by_command_is_not_closed(coach):
+def test_shade_stopped_by_command(coach):
     coach.can("1FEDF", "03FFC8451E00FFFF")
     coach.wait(5)
     coach.can("1FEDF", "03FF00040000FFFF")
-    assert coach.take() == [("CP/WINDOW_SHADE/3", "closing"), ("CP/WINDOW_SHADE/3", "open")]
+    assert coach.take() == [("CP/WINDOW_SHADE/3", "closing"), ("CP/WINDOW_SHADE/3", "stopped")]
 
 
 def test_shade_moves_for_the_duration_of_the_command(coach):
     idle = "03FF0000FF220FFF"
     coach.can("1FEDE", idle)
-    assert coach.take() == []
+    assert coach.take() == [("CP/WINDOW_SHADE/3", "stopped")]
     coach.can("1FEDF", "03FFC8450A00FFFF")      # close for 10 s
     coach.can("1FEDE", idle)                    # sent before the motor starts
     assert coach.take() == [("CP/WINDOW_SHADE/3", "closing")]
     coach.wait(9)
     assert coach.take() == []
     coach.wait(2)
-    assert coach.take() == [("CP/WINDOW_SHADE/3", "closed")]
+    assert coach.take() == [("CP/WINDOW_SHADE/3", "stopped")]
 
 
 def test_shade_follows_the_motor(coach):
@@ -273,7 +303,7 @@ def test_shade_follows_the_motor(coach):
             "reverse status definition": "inactive"}, coach.now)
     status("active", "active")
     status("inactive", "inactive")
-    assert coach.take() == [("CP/WINDOW_SHADE/4", "opening"), ("CP/WINDOW_SHADE/4", "open")]
+    assert coach.take() == [("CP/WINDOW_SHADE/4", "opening"), ("CP/WINDOW_SHADE/4", "stopped")]
 
 
 def test_shade_ignores_lock_commands(coach):
@@ -320,7 +350,7 @@ def test_restored_states_are_repeated_and_fresh_ones_win(coach):
     coach.take()
     coach.wait(30)
     assert dict(coach.take()) == {"CP/DC_DIMMER_STATUS_3/1": "0", "CP/DC_DIMMER_STATUS_3/2": "40",
-                                  "CP/LOCK/6": "LOCKED", "CP/LIFT/0": "open"}
+                                  "CP/LOCK/6": "LOCKED", "CP/LIFT/0": "stopped"}
 
 
 def test_restored_fan_can_be_turned_off(coach):
@@ -562,7 +592,7 @@ LOAD = ("instance", "desired level", "command definition", "delay/duration")
 
 @pytest.mark.parametrize("payload, data", [
     ("OFF", ["01FFC806FF00FFFF"]), ("0", ["01FFC806FF00FFFF"]), ("100", ["01FFC802FF00FFFF"]),
-    ("TOGGLE", ["01FFC805FF00FFFF"]),
+    ("TOGGLE", ["01FFC805FF00FFFF"]), ("ON", ["01FFC800FF00FFFF", "01FF00150000FFFF", "01FF00040000FFFF"]),
     ("37", ["01FF4A00FF00FFFF", "01FF00150000FFFF", "01FF00040000FFFF"])])
 def test_light_commands(bus, payload, data):
     """The bytes that the Perl scripts of CoachProxy send."""
@@ -691,10 +721,149 @@ def test_command_options():
     assert "generator" not in rvc2ha.parse_args(["--commands", "all"]).commands
     assert rvc2ha.parse_args(["--commands", "all,generator"]).commands == set(rvc2ha.Commander.TYPES)
     assert rvc2ha.parse_args(["--commands", "loads, locks"]).commands == {"loads", "locks"}
-    for wrong in (["--commands", "lights"], ["--commands", "loads", "--shadow", "TEST"],
-                  ["--commands", "all", "--dry-run"]):
+    assert rvc2ha.parse_args(["--shadow", "TEST"]).commands == set()
+    assert rvc2ha.parse_args(["--shadow", "TEST", "--commands", "loads"]).commands == {"loads"}
+    for wrong in (["--commands", "lights"], ["--commands", "all", "--dry-run"]):
         with pytest.raises(SystemExit):
             rvc2ha.parse_args(wrong)
+
+
+# Lights that the coach switches on by itself
+
+LIGHT_ON = ("1FEDB", "02FFC8017800FFFF")     # the coach: on for 120 seconds
+PANEL_ON = ("1FED9", "FF81C8FFFFFF00FF")
+DIMMED = ("1FED9", "FF8102FFFFFF00FF")
+OFF = ("1FEDB", "02FFC803FF00FFFF")
+
+
+class Door:
+    def __init__(self, coach, bus):
+        self.coach, self.bus, self.start = coach, bus, coach.now
+        for name, handler in (("DC_DIMMER_STATUS_3", "light_status"), ("DC_DIMMER_COMMAND_2", "light_command"),
+                              ("DIGITAL_INPUT_STATUS", "door_input"), ("GENERIC_INDICATOR_COMMAND", "panel_command")):
+            coach.engine.on(name, getattr(bus.commander, handler))
+        self.input(0)
+
+    def input(self, position):
+        self.coach.can("1E210", "1E{:02X}FFFFFFFFFFFF".format(position))
+
+    def light(self, level, command=2, duration=255):
+        self.coach.can("1FEDA", "027C{:02X}FC{:02X}{:02X}04FF".format(level * 2, duration, command))
+
+    def open(self, status=True, other=None):
+        """What was recorded when the door was opened. Returns [(ms, message)]"""
+        begin, sent = self.coach.now, []
+        self.bus.raw.clear()
+        for ms in range(0, 1000):
+            self.coach.now = begin + ms / 1000
+            if ms == 0:
+                self.input(1)
+            if ms in (8, 258, 508):
+                self.coach.can(*LIGHT_ON)
+                self.coach.can(*PANEL_ON)
+            if status and ms in (11, 261, 511):
+                self.light(100, 1, 120)
+            if other and ms == other[0]:
+                other[1]()
+            if self.bus.commander.due() <= self.coach.now:
+                self.bus.commander.poll(self.coach.now)
+            sent += [(ms, (dgn, data.hex().upper())) for kind, dgn, data in self.bus.raw if kind == "auto_off"]
+            assert len(self.bus.raw) <= 4
+            self.bus.raw.clear()
+        self.input(0)
+        self.coach.now += 5
+        return sent
+
+
+@pytest.fixture
+def door(coach, bus):
+    return Door(coach, bus)
+
+
+ANSWERS = [(8, DIMMED), (258, DIMMED), (508, DIMMED)]
+
+
+@pytest.mark.parametrize("status", [True, False])
+def test_entry_light_goes_off_when_the_coach_is_done(door, status):
+    for _ in range(2):
+        assert door.open(status) == ANSWERS + [(600, OFF), (600, DIMMED)]
+        door.light(0, 3)
+
+
+@pytest.mark.parametrize("level, command, answer", [
+    (100, 2, ["02FFC802FF00FFFF"]),
+    (40, 4, ["02FF5000FF00FFFF", "02FF00150000FFFF", "02FF00040000FFFF"])])
+def test_entry_light_that_was_on_stays_on(door, level, command, answer):
+    door.light(level, command)
+    for status in (True, False):
+        assert door.open(status) == ANSWERS + [(600, ("1FEDB", data)) for data in answer] + [(600, DIMMED)]
+        door.light(level, command)
+    door.light(0, 6)        # switched off by the user
+    assert door.open()[-2:] == [(600, OFF), (600, DIMMED)]
+
+
+def test_light_switched_on_by_the_user_meanwhile_stays_on(door):
+    assert door.open(other=(560, lambda: door.light(100))) == ANSWERS + [(600, DIMMED)]
+
+
+def test_only_the_panel_when_the_coach_leaves_the_light_alone(coach, door):
+    door.input(1)
+    coach.can(*PANEL_ON)
+    door.bus.commander.poll(coach.now + 0.6)
+    assert [(dgn, data.hex().upper()) for _, dgn, data in door.bus.raw] == [DIMMED, DIMMED]
+
+
+def test_light_is_left_alone_without_the_door(coach, door):
+    for level, command, duration in ((100, 2, 255), (100, 1, 255), (100, 1, 0), (30, 0, 255), (0, 3, 255),
+                                     (100, 1, 120)):
+        door.light(level, command, duration)
+    coach.can(*PANEL_ON)            # the user wants a bright panel
+    door.input(0)
+    assert door.bus.raw == [] and door.bus.commander.due() == float("inf")
+
+
+def test_a_door_that_is_open_at_the_start(coach, bus):
+    door = Door(coach, bus)
+    bus.commander.inputs.clear()
+    door.input(1)
+    door.input(1)
+    assert bus.commander.due() == float("inf")
+    door.input(0)
+    door.input(1)
+    assert bus.commander.due() == pytest.approx(coach.now + 0.6)
+
+
+@pytest.mark.parametrize("retained, last", [("100", "02FFC802FF00FFFF"), ("0", "02FFC803FF00FFFF"),
+                                            ("x", "02FFC803FF00FFFF")])
+def test_entry_light_after_a_restart(door, retained, last):
+    door.bus.commander.restore("CP/DC_DIMMER_STATUS_3/2", retained)
+    door.bus.commander.restore("CP/DC_DIMMER_STATUS_3/3", "50")
+    assert door.open()[-2:] == [(600, ("1FEDB", last)), (600, DIMMED)]
+
+
+def test_auto_off_without_an_input(coach, door):
+    del coach.config["auto_off"][0]["input"], coach.config["auto_off"][0]["panel"]
+    (ms, message), = door.open()
+    assert message == OFF and ms == pytest.approx(608, abs=1)     # from the first command
+
+
+def test_auto_off_is_optional(coach, door):
+    del coach.config["auto_off"]
+    rvc2ha.check_config(coach.config)
+    assert door.open() == []
+    assert rvc2ha.parse_args([]).commands == set()
+    assert rvc2ha.parse_args(["--commands", "loads"]).commands == {"loads"}
+
+
+@pytest.mark.parametrize("change, message", [
+    ({"load": 0}, "load must be 1 to 250"), ({"load": 255}, "load must be 1 to 250"),
+    ({"load": 43}, "not in lights"), ({"delay": "x"}, "delay must be"), ({"panel_level": 101}, "panel_level must be"),
+    ({"panel": 255}, "panel must be"), ({"wait": 1}, "unknown wait")])
+def test_wrong_auto_off(change, message):
+    config = copy.deepcopy(rvc2ha.load_config(TIFFIN))
+    config["auto_off"][0].update(change)
+    with pytest.raises(rvc2ha.ConfigError, match=message):
+        rvc2ha.check_config(config)
 
 
 # Generator
