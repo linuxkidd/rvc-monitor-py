@@ -21,6 +21,16 @@
 #   -s SPECFILE, --specfile SPECFILE
 #                         RVC Spec file
 #                         default: /etc/rvc/rvc-spec.yml
-# 
+#
+#   -x DGNS, --transmit DGNS
+#                         Allow sending these DGNs from MQTT to the CAN bus:
+#                         names or hex DGNs separated by commas, or "commands"
+#                         for every *_COMMAND
+#                         default: nothing can be sent
+#
+#   Run rvc2mqtt.py --help for the rest. The MQTT password, when needed,
+#   goes in RVC2MQTT_PASSWORD="..." in this file. Then make this file
+#   readable by root only.
+#
 
 OPTS="-o0 -m1"

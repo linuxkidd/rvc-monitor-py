@@ -1,9 +1,11 @@
 [Unit]
 Description=RVC to MQTT
+# Keep trying when the CAN interface is missing or goes away
+StartLimitIntervalSec=0
 
 [Service]
 Restart=always
-RestartSec=1
+RestartSec=2
 EnvironmentFile=-/etc/default/rvc2mqtt
 ExecStartPre=/sbin/ip link set %i down
 ExecStartPre=/sbin/ip link set %i up type can bitrate 250000
