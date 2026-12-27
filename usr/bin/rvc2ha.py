@@ -67,13 +67,13 @@ SECTIONS = {
     "status": ({"dgn", "topic"}, {"base", "value", "fields", "pass", "when", "data_prefix",
                                   "instances", "names", "na_zero", "stale", "event"} | LIMITS),
     "speed_fans": ({"topic", "speeds"}, {"name"}),
-    "covers": ({"topic", "open", "close"}, {"name"}),
+    "covers": ({"topic", "open", "close"}, {"name", "travel"}),
     "climate": ({"topic", "thermostat"}, {"name", "air_conditioner", "heat_load", "ambient",
                                              "steps", "set_command"} | LIMITS),
 }
 SINGLE = {
     "loads": ({"dgn"}, {"topic", "ignore"}),
-    "shades": ({"topic"}, {"instances"}),
+    "shades": ({"topic"}, {"instances", "travel"}),
     "panels": ({"topic", "groups"}, {"all"}),
     "transfer_switch": ({"topic", "dgn", "sources"}, set()),
 }
@@ -117,6 +117,11 @@ def check_config(config):
         for source in [rule["value"]] if "value" in rule else rule.get("fields", {}).values():
             if isinstance(source, dict):
                 check_keys(where, source, {"field"}, VALUE_KEYS)
+
+    for where, item in [(c["topic"], c) for c in config.get("covers", [])] + [
+            ("shades", config.get("shades", {}))]:
+        if "travel" in item and (number(item["travel"]) is None or item["travel"] <= 0):
+            raise ConfigError("{}: travel must be a number above 0".format(where))
 
     for index, zone in enumerate(config.get("climate", [])):
         where = "climate[{}] ({})".format(index, zone["topic"])
@@ -259,22 +264,45 @@ def read_value(source, message):
 
 
 class Cover:
-    """The state of a motor. There is no position, only the last direction.
+    """The state of a motor, estimated from how long it runs.
 
+    `out` is how far the cover can be from closed, in seconds of travel. It is
+    only closed when it has run back all of that, so that one that was stopped
+    halfway is not shown as closed. Without a travel time, every closing
+    movement counts as complete.
     Nothing is known, and so nothing is published, until it first moves.
     """
 
-    ENDED = {"opening": "open", "closing": "closed"}
-
-    def __init__(self):
+    def __init__(self, travel=None):
+        self.travel = travel
+        self.out = travel or 0
         self.state = None
+        self.since = None           # when the current movement started
 
-    def move(self, direction):
-        self.state = direction
+    def restore(self, state):
+        self.state = "closed" if state == "closed" else "open"
+        self.out = 0 if state == "closed" else self.travel or 0
+
+    def move(self, direction, now):
+        if self.state != direction or self.since is None:
+            self.stop(now)
+            self.state, self.since = direction, now
         return self.state
 
-    def stop(self):
-        self.state = self.ENDED.get(self.state, self.state)
+    def stop(self, now, finished=False):
+        """End the movement. finished: it is known to have reached the end."""
+        if self.since is None:
+            return self.state
+        ran, self.since = now - self.since, None
+        if self.state == "opening":
+            self.out = min(self.out + ran, self.travel or 0)
+            self.state = "open"
+        else:
+            self.out = 0 if finished or not self.travel else max(self.out - ran, 0)
+            # The status messages are not exactly on time
+            closed = self.out <= max(1, 0.05 * (self.travel or 0))
+            self.out = 0 if closed else self.out
+            self.state = "closed" if closed else "open"
         return self.state
 
 
@@ -284,8 +312,8 @@ class Shade(Cover):
     COMMANDS = {129: "opening", 133: "opening", 65: "closing", 69: "closing"}
     STOP = 4
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, travel=None):
+        super().__init__(travel)
         self.running = False
         self.until = None
 
@@ -348,7 +376,7 @@ class Engine:
         for fan in config.get("speed_fans", []):
             for load in fan["speeds"]:
                 self.load_handlers[load] = (self.speed_fan, fan)
-        self.covers = [(item, Cover()) for item in config.get("covers", [])]
+        self.covers = [(item, Cover(item.get("travel"))) for item in config.get("covers", [])]
         for item, cover in self.covers:
             for load in (item["open"], item["close"]):
                 self.load_handlers[load] = (self.cover, (item, cover))
@@ -381,7 +409,7 @@ class Engine:
         for item, cover in self.covers:
             if name == item["topic"]:
                 if cover.state is None and payload in ("open", "closed", "opening", "closing"):
-                    cover.state = Cover.ENDED.get(payload, payload)
+                    cover.restore(payload)
                     self.publisher.restore(topic, cover.state, now)
                 return
         for zone in self.config.get("climate", []):
@@ -425,7 +453,7 @@ class Engine:
         for instance, shade in self.shades.items():
             if shade.until is not None and now >= shade.until:
                 shade.until = None
-                self.publish_shade(instance, shade.stop(), now)
+                self.publish_shade(instance, shade.stop(now, finished=True), now)
         if any(now - seen >= self.timeout for seen, _ in self.sources.values()):
             self.publish_source(now)
         self.publisher.poll(now)
@@ -501,11 +529,11 @@ class Engine:
     def cover(self, item_and_cover, now):
         item, cover = item_and_cover
         if self.levels.get(item["open"]):
-            state = cover.move("opening")
+            state = cover.move("opening", now)
         elif self.levels.get(item["close"]):
-            state = cover.move("closing")
+            state = cover.move("closing", now)
         else:
-            state = cover.stop()
+            state = cover.stop(now)
         self.publish(item["topic"], state, now, event=True)
 
     # Shades with their own controller
@@ -515,7 +543,8 @@ class Engine:
         allowed = self.config["shades"].get("instances")
         if instance is None or (allowed is not None and instance not in allowed):
             return None, None
-        return instance, self.shades.setdefault(instance, Shade())
+        return instance, self.shades.setdefault(
+            instance, Shade(self.config["shades"].get("travel")))
 
     def publish_shade(self, instance, state, now):
         self.publish(self.config["shades"]["topic"].format(instance=instance), state, now,
@@ -529,10 +558,10 @@ class Engine:
         if command in Shade.COMMANDS:
             duration = number(message.get("duration"))
             shade.until = now + (duration if duration and duration < 251 else 30)
-            self.publish_shade(instance, shade.move(Shade.COMMANDS[command]), now)
+            self.publish_shade(instance, shade.move(Shade.COMMANDS[command], now), now)
         elif command == Shade.STOP:
             shade.until = None
-            self.publish_shade(instance, shade.stop(), now)
+            self.publish_shade(instance, shade.stop(now), now)
 
     def shade_status(self, message, now):
         instance, shade = self.shade(message)
@@ -542,12 +571,12 @@ class Engine:
                   for k in ("motor", "forward", "reverse")]
         if active[0] and (active[1] or active[2]):
             shade.running = True
-            self.publish_shade(instance, shade.move("opening" if active[1] else "closing"), now)
+            self.publish_shade(instance, shade.move("opening" if active[1] else "closing", now), now)
             return
         if shade.running:
             shade.running, shade.until = False, None
         if shade.until is None:
-            self.publish_shade(instance, shade.stop(), now)
+            self.publish_shade(instance, shade.stop(now, finished=True), now)
 
     # Switch panels
 

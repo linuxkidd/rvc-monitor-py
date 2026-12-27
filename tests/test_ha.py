@@ -202,7 +202,55 @@ def test_cover_ends_open_or_closed(coach):
     assert coach.take() == []       # not known before it moves
     for load, level in ((43, 100), (43, 100), (43, 0), (44, 100), (44, 0), (43, 0)):
         coach.load(load, level)
+        coach.now += 30
     assert coach.take() == [("CP/LIFT/0", s) for s in ("opening", "open", "closing", "closed")]
+
+
+def awning(coach, *moves):
+    """Run the awning: positive seconds open it, negative ones close it."""
+    for seconds in moves:
+        load = 121 if seconds > 0 else 122
+        coach.load(load, 100)
+        coach.now += abs(seconds)
+        coach.load(load, 0)
+    return [p for t, p in coach.take() if t == "CP/AWNING/121"][-1]
+
+
+@pytest.mark.parametrize("moves, state", [
+    ((-3,), "open"),                    # position not known before: may still be out
+    ((-30,), "closed"),
+    ((-29.5,), "closed"),
+    ((-15, -15), "closed"),
+    ((30, -3), "open"),
+    ((-30, 7, -7), "closed"),
+    ((-30, 7, -3), "open"),
+    ((-30, 40, -30), "closed"),         # it cannot go out further than all the way
+])
+def test_cover_stopped_halfway_is_not_closed(coach, moves, state):
+    assert awning(coach, *moves) == state
+
+
+def test_cover_that_reverses_without_stopping(coach):
+    awning(coach, -30)
+    coach.load(121, 100)
+    coach.now += 10
+    coach.load(121, 0)
+    coach.load(122, 100)
+    coach.now += 4
+    coach.load(122, 0)
+    assert coach.take()[-1] == ("CP/AWNING/121", "open")
+
+
+def test_restored_closed_cover(coach):
+    coach.engine.restore("CP/AWNING/121", "closed", coach.now)
+    assert awning(coach, 5, -5) == "closed"
+
+
+def test_shade_stopped_by_command_is_not_closed(coach):
+    coach.can("1FEDF", "03FFC8451E00FFFF")
+    coach.wait(5)
+    coach.can("1FEDF", "03FF00040000FFFF")
+    assert coach.take() == [("CP/WINDOW_SHADE/3", "closing"), ("CP/WINDOW_SHADE/3", "open")]
 
 
 def test_shade_moves_for_the_duration_of_the_command(coach):
@@ -386,6 +434,7 @@ def test_coach_file_matches_the_spec(path, spec):
     (lambda c: c["covers"][0].update(open=30), "load 30 is used by"),
     (lambda c: c["covers"][0].update(open="26"), "not a number"),
     (lambda c: c.pop("loads"), "loads: missing"),
+    (lambda c: c["covers"][0].update(travel=0), "travel"),
     (lambda c: c["climate"][0].pop("steps"), "need each other"),
     (lambda c: c["climate"][0].update(steps=[77, 68]), "rising numbers"),
 ])
