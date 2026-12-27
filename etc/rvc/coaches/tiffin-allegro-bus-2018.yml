@@ -160,7 +160,9 @@ loads:
 
 # Loads that are a light, a switch or a fan in Home Assistant. Only these, and
 # the devices below, can be controlled.
-# ac_load: an AC load that is switched together with this one
+# ac_load: an AC load that is switched together with this one. The electric
+# AquaHot of 2018+ Phaeton, Allegro Bus and Zephyr needs both. The floors have
+# both as well, but there the coach switches them by itself.
 lights:
   1: {name: Main Ceiling, device: Main, dimmable: true, unique_id: coachproxy-light-Main-Ceiling-1}
   2: {name: Cockpit Entry, device: Cockpit, dimmable: true, unique_id: coachproxy-light-Cockpit-Entry-2}
@@ -295,12 +297,15 @@ panels:
 # coach is on at the moment.
 # temperature: the topic with the room temperature, when it is not in this one.
 # link: other thermostats that get the same temperature
+# step_up, step_down: DGN and data that move the coach one of the steps
 # range: lowest and highest temperature to choose, when there are no steps
 climate:
   - {name: Floor, device: Front Zone, topic: CLIMATE/0, thermostat: 0, ambient: 0, heat_load: 37,
-     deadband: 0.3, steps: [68, 77, 86, 95, 104], command: "FLOOR/{what}/0", id: frontfloorclimate}
+     deadband: 0.3, steps: [68, 77, 86, 95, 104], command: "FLOOR/{what}/0",
+     step_up: 1FED9 FF98660F0100D2EA, step_down: 1FED9 FF98660FFFFFD2EA, id: frontfloorclimate}
   - {name: Floor, device: Rear Zone, topic: CLIMATE/1, thermostat: 1, ambient: 1, heat_load: 38,
-     deadband: 0.3, steps: [68, 77, 86, 95, 104], command: "FLOOR/{what}/1", id: rearfloorclimate}
+     deadband: 0.3, steps: [68, 77, 86, 95, 104], command: "FLOOR/{what}/1",
+     step_up: 1FED9 FF98670F0100D2EA, step_down: 1FED9 FF98670FFFFFD2EA, id: rearfloorclimate}
   - {name: HeatPump, device: Front Zone, topic: CLIMATE/2, thermostat: 2, air_conditioner: 1,
      temperature: THERMISTOR_TEMP/Front, command: "CLIMATE/{what}/2", link: [5], id: frontclimate}
   - {name: HeatPump, device: Mid Zone, topic: CLIMATE/3, thermostat: 3, air_conditioner: 2,

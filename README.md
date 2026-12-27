@@ -100,8 +100,11 @@ An entity that you remove from the file stays in Home Assistant until you clear 
 Commands from Home Assistant are only carried out for the types that you list with `--commands`, such as
 `--commands loads,covers`, or `--commands all`. They are sent through `rvc2mqtt.py`, which needs
 `--transmit commands`. Only devices in the coach file can be controlled. `--log-commands` reports what would
-be sent for the other types. The temperature of floors with fixed steps and the generator cannot be
-controlled yet.
+be sent for the other types. The generator cannot be controlled yet.
+
+Some coaches only have a few fixed temperatures for the floor heat. You can still choose any temperature
+between them: the program then switches the coach between the two steps around it. Only one program may do
+this, so stop the floor heat control of CoachProxy before you use `--commands floors`.
 
 Contributions of definition files for other coaches are welcome.
 

@@ -574,8 +574,9 @@ def test_switch_with_ac_load(bus):
     for payload, level in (("100", 100), ("ON", 100), ("0", 0)):
         assert bus.do("DC_DIMMER_COMMAND_2/129", payload)
         assert (210, level) in bus.take("instance", "desired level")
-    assert bus.do("DC_DIMMER_COMMAND_2/129", "TOGGLE")
-    assert len(bus.raw) == 1        # the new state is not known
+    # An AC load has no toggle command, so the two would get out of step
+    assert not bus.do("DC_DIMMER_COMMAND_2/129", "TOGGLE") and not bus.do("DC_DIMMER_COMMAND_2/129", "255")
+    assert bus.raw == []
 
 
 def test_cover_never_has_both_loads_on(bus):
@@ -657,7 +658,7 @@ def test_climate_mode_and_fan(bus):
     ("LIFT/2", "u"), ("LIFT/0", "$(reboot)"), ("LOCK/3", "LOCK"), ("LOCK/1", "lock"),
     ("WINDOW_SHADE/3", "4 133"), ("WINDOW_SHADE/3", "3 34"), ("WINDOW_SHADE/99", "99 133"),
     ("PANEL/1", "50"), ("CEILINGFAN", "3"), ("CLIMATE/SET/2", "120"), ("CLIMATE/SET/0", "70"),
-    ("CLIMATE/{what}/2", "70"), ("FLOOR/SET/0", "73"), ("GENERATOR", "start"), ("OTHER", "1")])
+    ("CLIMATE/{what}/2", "70"), ("FLOOR/SET/0", "110"), ("FLOOR/SET/0", "x"), ("FLOOR/SET/2", "73"), ("GENERATOR", "start"), ("OTHER", "1")])
 def test_refused_commands(bus, topic, payload):
     assert not bus.do(topic, payload)
     bus.commander.poll(bus.coach.now + 60)
@@ -694,6 +695,125 @@ def test_command_options():
             rvc2ha.parse_args(wrong)
 
 
+# Floors with fixed steps
+
+STEPS = [68, 77, 86, 95, 104]
+
+
+class Floor:
+    """The coach side of a floor: it takes steps, and reports every 5 seconds."""
+
+    def __init__(self, coach, bus, controlled=True, answers=True):
+        self.coach, self.bus, self.answers = coach, bus, answers
+        self.at, self.mode, self.measured, self.sensor, self.steps = 68, "heat", 70.0, True, []
+        self.engine, self.target = coach.engine, coach.engine.targets["CLIMATE/0"]
+        self.engine.step, self.target.controlled = self.step, controlled
+        self.engine.restoring = False
+
+    def step(self, zone, count):
+        self.bus.commander.step(zone, count)
+        self.steps.append(count)
+        if self.answers:
+            self.at = STEPS[STEPS.index(self.at) + count]
+
+    def set(self, value):
+        self.engine.command("CPCOMMAND/FLOOR/SET/0", str(value), self.coach.now)
+
+    def run(self, seconds):
+        for _ in range(0, seconds, 5):
+            self.coach.now += 5
+            if self.sensor:
+                self.engine.feed("THERMOSTAT_AMBIENT_STATUS",
+                                 {"instance": 0, "ambient temp F": self.measured}, self.coach.now)
+            self.engine.feed("THERMOSTAT_STATUS_1", {
+                "instance": 0, "operating mode definition": self.mode,
+                "setpoint temp heat F": self.at + 0.4}, self.coach.now)
+
+
+@pytest.fixture
+def heated(coach, bus):
+    floor = Floor(coach, bus)
+    floor.run(10)
+    return floor
+
+
+def test_floor_is_held_between_two_steps(heated):
+    heated.set(73)
+    seen = []
+    for _ in range(2000):
+        heated.measured += 0.05 if heated.measured < heated.at else -0.05
+        heated.run(5)
+        seen.append(heated.measured)
+    assert 72.8 <= min(seen[200:]) and max(seen[200:]) <= 74.9
+    assert set(heated.steps) == {1, -1} and len(heated.steps) < 60
+    assert heated.target.value == 73
+
+
+def test_floor_step_messages(heated):
+    heated.set(95)
+    heated.run(20)
+    heated.set(86)
+    heated.run(20)
+    assert heated.steps == [3, -1]
+    assert [(k, d, b.hex().upper()) for k, d, b in heated.bus.raw] == (
+        [("floors", "1FED9", "FF98660F0100D2EA")] * 3 + [("floors", "1FED9", "FF98660FFFFFD2EA")])
+
+
+def test_keypad_change_is_the_new_target(heated):
+    heated.set(73)
+    heated.run(60)
+    assert heated.at == 77
+    heated.at = 68          # next to the target, but nobody here asked for it
+    heated.run(60)
+    assert (heated.target.value, heated.at) == (68, 68)
+    heated.at = 95
+    heated.run(60)
+    assert (heated.target.value, heated.at) == (95, 95)
+
+
+def test_floor_that_is_off_keeps_the_target(heated):
+    heated.mode = "off"
+    heated.set(90)
+    heated.run(120)
+    assert heated.steps == [] and heated.target.value == 90
+    heated.mode = "heat"
+    heated.run(10)
+    assert heated.at == 95
+
+
+def test_coach_that_does_not_answer_is_not_flooded(heated):
+    heated.answers = False
+    heated.set(73)
+    heated.run(3600)
+    assert 4 <= len(heated.steps) <= 9
+    assert heated.target.value == 73
+
+
+def test_silent_sensor_means_the_lower_step(heated):
+    heated.set(73)
+    heated.run(60)
+    assert heated.at == 77
+    heated.sensor = False
+    heated.run(200)
+    assert heated.at == 68 and heated.target.value == 73
+
+
+def test_nothing_is_stepped_before_the_target_is_known(coach, bus):
+    floor = Floor(coach, bus)
+    coach.engine.restoring = True
+    floor.at = 77
+    floor.run(30)
+    assert floor.steps == []
+
+
+def test_target_survives_a_restart(coach, bus):
+    floor = Floor(coach, bus)
+    floor.target.set(73, coach.now)
+    floor.at = 77
+    floor.run(60)
+    assert floor.target.value == 73
+
+
 # Definition files
 
 @pytest.mark.parametrize("path", COACHES, ids=lambda p: p.stem)
@@ -717,6 +837,8 @@ def test_coach_file_matches_the_spec(path, spec):
     (lambda c: c.pop("loads"), "loads: missing"),
     (lambda c: c["covers"][0].update(travel=0), "travel"),
     (lambda c: c["climate"][0].pop("command"), "steps needs command"),
+    (lambda c: c["climate"][0].pop("step_up"), "need each other"),
+    (lambda c: c["climate"][0].update(step_up="1FED9 FF"), "8 bytes"),
     (lambda c: c["climate"][2].pop("command"), "missing command"),
     (lambda c: c["lights"][1].pop("name"), "missing name"),
     (lambda c: c["lights"].update({"x": {"name": "X"}}), "not a number"),

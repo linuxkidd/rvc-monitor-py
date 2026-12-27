@@ -72,7 +72,7 @@ SECTIONS = {
     "speed_fans": ({"topic", "speeds"}, ENTITY),
     "covers": ({"topic", "open", "close"}, {"travel", "class", "command", "payloads"} | ENTITY),
     "climate": ({"topic", "thermostat"}, {"air_conditioner", "heat_load", "ambient", "steps", "command",
-                                             "temperature", "range", "link"} | LIMITS | ENTITY),
+                                             "temperature", "range", "link", "step_up", "step_down"} | LIMITS | ENTITY),
 }
 SINGLE = {
     "loads": ({"dgn"}, {"topic", "ignore"}),
@@ -158,6 +158,11 @@ def check_config(config):
         where = "climate[{}] ({})".format(index, zone["topic"])
         if "steps" in zone and "command" not in zone:
             raise ConfigError(where + ": steps needs command")
+        moves = [zone[key] for key in ("step_up", "step_down") if key in zone]
+        if moves and (len(moves) != 2 or "steps" not in zone):
+            raise ConfigError(where + ": steps, step_up and step_down need each other")
+        if not all(re.fullmatch("[0-9A-F]{5} [0-9A-F]{16}", str(move)) for move in moves):
+            raise ConfigError(where + ": step_up and step_down must be a DGN and 8 bytes, in hex")
         steps = zone.get("steps", [1, 2])
         if not isinstance(steps, list) or len(steps) < 2 or None in map(number, steps) \
                 or steps != sorted(set(steps)):
@@ -373,31 +378,75 @@ class SteppedTarget:
     between them. So the setpoint of the coach moves while the target does not,
     and must not be shown. A setpoint that does not fit the target means that
     the user changed it on a keypad, and becomes the new target.
-    A keypad change to the other step next to the target cannot be told apart
-    from the controller.
+    While another program is the controller, a keypad change to the other step
+    next to the target cannot be told apart from that program.
     """
 
     SETTLE = 20     # seconds the coach may take to follow a new target
+    ABOVE = 1.7     # heat to this much above the target, as the coach does (1 C)
+    REPLY = 30      # seconds the coach may take to follow a step
+    TRIES = 3       # after this many without effect, try only every PAUSE seconds
+    PAUSE = 600
+    STALE = 120     # seconds after which a measured temperature is not used
 
     def __init__(self, steps):
         self.steps = steps
         self.value = None
         self.changed_at = -math.inf
+        self.controlled = False     # True: this program is the controller
+        self.coach = None           # the step that the coach reported last
+        self.goal = None            # the step that was asked for, until the coach is there
+        self.sent_at = -math.inf
+        self.tries = 0
 
     def set(self, value, now):
         value = number(value)
         if value is None or not self.steps[0] <= value <= self.steps[-1]:
             return False
         self.value, self.changed_at = math.floor(value), now
+        self.tries = 0
         return True
 
     def follow(self, setpoint, now):
         """Update from the setpoint that the coach reports."""
+        before, self.coach = self.coach, setpoint
+        if self.goal is not None and now - self.sent_at < self.REPLY and before is not None:
+            ours = min(before, self.goal) <= setpoint <= max(before, self.goal)
+        else:
+            ours = False
+        if setpoint == self.goal or (setpoint != before and not ours):
+            self.goal, self.tries = None, 0
         if self.value is None:
             self.value = setpoint
+        elif self.controlled:
+            if setpoint != before and not ours and (before is not None or setpoint not in self.fitting()):
+                self.value = setpoint
         elif now - self.changed_at >= self.SETTLE and setpoint not in self.fitting():
             self.value = setpoint
         return self.value
+
+    def steer(self, measured, measured_at, now):
+        """How many steps the coach has to go up (or down, when negative) now."""
+        wait = self.REPLY if self.tries < self.TRIES else self.PAUSE
+        if self.value is None or self.coach not in self.steps or (
+                self.goal is not None and now - self.sent_at < wait):
+            return 0
+        low, high = self.fitting()
+        if low == high:
+            goal = low
+        elif measured is None:
+            return 0
+        elif now - measured_at > self.STALE or measured > self.value + self.ABOVE:
+            goal = low
+        elif measured < self.value:
+            goal = high
+        else:
+            goal = self.coach if self.coach in (low, high) else low
+        count = self.steps.index(goal) - self.steps.index(self.coach)
+        if count:
+            self.goal, self.sent_at = goal, now
+            self.tries += 1
+        return count
 
     def fitting(self):
         return (max((s for s in self.steps if s <= self.value), default=None),
@@ -415,6 +464,7 @@ class Engine:
         self.shades = {}
         self.sources = {}
         self.targets = {}           # climate topic: SteppedTarget
+        self.step = None            # called with (zone, count) to change the step of a floor
         self.commands = {}          # command topic: handler
         self.restoring = False      # True while earlier states may still arrive
 
@@ -645,7 +695,7 @@ class Engine:
     def add_zone(self, zone):
         state = {}
         limits = {key: zone[key] for key in LIMITS if key in zone}
-        target = None
+        target, measured_at = None, -math.inf
         if "steps" in zone:
             target = self.targets[zone["topic"]] = SteppedTarget(zone["steps"])
 
@@ -675,6 +725,12 @@ class Engine:
                 state["setpoint"] = setpoint if target is None else target.follow(setpoint, now)
             state.setdefault("action", "off" if mode == "off" else "idle")
             publish(now)
+            if self.step and "step_up" in zone and setpoint is not None and mode == "heat" and not self.restoring:
+                count = target.steer(state.get("measured"), measured_at, now)
+                if count:
+                    self.step(zone, count)
+                    if target.tries == target.TRIES:
+                        log("{} does not follow: still at {}".format(zone["topic"], setpoint))
 
         def air_conditioner(message, now):
             if message.get("instance") != zone["air_conditioner"]:
@@ -685,9 +741,10 @@ class Engine:
             publish(now)
 
         def ambient(message, now):
+            nonlocal measured_at
             measured = number(message.get("ambient temp F"))
             if message.get("instance") == zone["ambient"] and measured is not None:
-                state["measured"] = measured
+                state["measured"], measured_at = measured, now
                 publish(now)
 
         def set_target(payload, now):
@@ -790,6 +847,8 @@ class Commander:
         if load is None:
             return False
         if payload in ("TOGGLE", "255"):
+            if "ac_load" in self.loads[load]:
+                return False    # an AC load cannot toggle, so the two would get out of step
             self.dimmer("loads", load, self.TOGGLE)
             return True
         level = self.level(payload)
@@ -915,12 +974,23 @@ class Commander:
 
     def floor(self, rest, payload, now):
         what, zone = self.zone("FLOOR", rest)
-        # The temperature needs a controller for the steps, which does not exist yet
-        if zone is None or what != "MODE" or payload not in ("heat", "off"):
+        if zone is None or "steps" not in zone:
+            return False
+        if what == "SET":
+            # The engine keeps the target, and calls step() when it is needed
+            wanted = number(payload)
+            return ("step_up" in zone and wanted is not None
+                    and zone["steps"][0] <= wanted <= zone["steps"][-1])
+        if what != "MODE" or payload not in ("heat", "off"):
             return False
         self.send("floors", "1FEF9", bytes([zone["thermostat"], 0xF2 if payload == "heat" else 0xF0])
                   + b"\xff" * 5 + b"\x00")
         return True
+
+    def step(self, zone, count):
+        dgn, data = zone["step_up" if count > 0 else "step_down"].split()
+        for _ in range(abs(count)):
+            self.send("floors", dgn, bytes.fromhex(data))
 
 
 # --- Home Assistant discovery ----------------------------------------------
@@ -1332,7 +1402,12 @@ def main(argv=None):
                 target.publish(prefixed(topic), payload)
 
     commander = Commander(config, command) if args.commands or args.log_commands else None
-    service = Service(Engine(config, publisher), source, target, args.topic, discovery=discovery,
+    engine = Engine(config, publisher)
+    if commander is not None:
+        engine.step = commander.step
+        for floor in engine.targets.values():
+            floor.controlled = "floors" in args.commands
+    service = Service(engine, source, target, args.topic, discovery=discovery,
                       commander=commander)
     if target is not None and discovery is not None:
         # The broker sends this when the program or its connection dies
