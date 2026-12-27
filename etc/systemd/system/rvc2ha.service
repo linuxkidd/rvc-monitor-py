@@ -1,0 +1,14 @@
+[Unit]
+Description=RV-C states for Home Assistant
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Restart=always
+RestartSec=5
+DynamicUser=yes
+EnvironmentFile=-/etc/default/rvc2ha
+ExecStart=/usr/bin/rvc2ha.py $OPTS
+
+[Install]
+WantedBy=multi-user.target

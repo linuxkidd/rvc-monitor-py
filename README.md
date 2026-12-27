@@ -71,6 +71,53 @@ mosquitto_pub -t RVC/transmit/19FEDB99 -m 01FFC80100FF00FF
 * Anyone who can publish to the broker can send the allowed commands. Protect
   the broker with a password when other devices can reach it.
 
+## Home Assistant
+
+`rvc2ha.py` turns the messages of `rvc2mqtt.py` into one topic per device for Home Assistant. It is a
+separate, optional service.
+
+A state is published when it changes. An unchanged state is repeated every 30 seconds, instead of each
+time the coach sends it, to keep the Home Assistant database small. Many loads are only reported by the
+coach when they change. These are repeated from memory while the coach is heard, and are taken over from
+the retained topics after a restart.
+
+Loads and instances differ between coaches, so they are in a definition file. Copy the closest one from
+`etc/rvc/coaches/` to `/etc/rvc/coach.yml` and change the numbers. The settings are explained at the top
+of that file.
+
+```
+rvc2ha.py --check -c coach.yml                     # check the file
+rvc2ha.py --dry-run -c coach.yml -r BROKER         # print the states, publish nothing
+rvc2ha.py --shadow TEST -c coach.yml -b HA_BROKER  # publish to TEST/CP/... to compare
+```
+
+With a `discovery` section in the coach file, Home Assistant creates the lights, covers, climate zones and
+sensors by itself (MQTT discovery), and shows them as unavailable when the coach cannot be reached. Look at
+the result with `--print-discovery`. Never change a `unique_id` later: the entity would lose its history.
+An entity that you remove from the file stays in Home Assistant until you clear its retained message, with
+`mosquitto_pub -r -n -t homeassistant/.../config`.
+
+Commands from Home Assistant are only carried out for the types that you list with `--commands`, such as
+`--commands loads,covers`, or `--commands all`. That does not include the generator, because it starts an
+engine: add it with `--commands all,generator`. They are sent through `rvc2mqtt.py`, which needs
+`--transmit commands`. Only devices in the coach file can be controlled. `--log-commands` reports what would
+be sent for the other types.
+
+To replace another program step by step, use `--shadow TEST --log-commands --commands loads`: the states still
+go to `TEST/`, but the commands for loads are carried out. Stop the other program from handling them first, or
+each command is sent twice, and a toggle undoes itself.
+
+Some coaches only have a few fixed temperatures for the floor heat. You can still choose any temperature
+between them: the program then switches the coach between the two steps around it. Only one program may do
+this, so stop the floor heat control of CoachProxy before you use `--commands floors`.
+
+Some coaches light an entry light and its switch panel at full brightness when the door opens. If you do not
+like that, list the light under `auto_off` in the coach file and add `--commands auto_off`: it is switched off
+again after 0.6 seconds, or put back to its earlier level when it was on already. This is optional, and lights
+that you switch on yourself stay on.
+
+Contributions of definition files for other coaches are welcome.
+
 ## Upgrading from earlier versions
 
 * **Add `-x commands` to `OPTS`** in `/etc/default/rvc2mqtt` if you send commands.
@@ -107,3 +154,6 @@ Raspberry Pi 3B with a PiCAN2 board. Install the canbus utilities:
   sudo apt -y install mosquitto
   ~~~
 
+## License
+
+GNU Affero General Public License, version 3 (AGPL-3.0). See `LICENSE`.

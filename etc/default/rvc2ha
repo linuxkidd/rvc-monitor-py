@@ -1,0 +1,13 @@
+#
+#  Options file for rvc2ha.service
+#
+#  -c FILE         Coach definition file, default /etc/rvc/coach.yml
+#  -r HOST[:PORT]  Broker that rvc2mqtt.py publishes to, default localhost
+#  -b HOST[:PORT]  Broker that Home Assistant uses, default localhost
+#
+#  Run rvc2ha.py --help for the rest. When a broker needs a password, put it
+#  here as RVC2HA_RVC_PASSWORD="..." or RVC2HA_HA_PASSWORD="...", and make this
+#  file readable by root only.
+#
+
+OPTS="-c /etc/rvc/coach.yml"

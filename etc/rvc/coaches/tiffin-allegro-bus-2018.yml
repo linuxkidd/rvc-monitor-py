@@ -1,0 +1,581 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Coach definition for rvc2ha.py: 2018 Tiffin Allegro Bus 45OPP
+#
+# Load numbers differ between coaches and floor plans. To use this for another
+# coach, copy it, change the numbers, and check it with:
+#   rvc2ha.py --check -c FILE
+#   rvc2ha.py --dry-run -c FILE      (prints the states, publishes nothing)
+#
+# Settings
+#   base      first part of every topic
+#   command_base  first part of the topics of commands, default CPCOMMAND
+#   refresh   seconds between repeats of an unchanged state
+#   timeout   seconds without messages after which a state is not repeated
+#
+# status: one topic for each kind of message
+#   dgn, topic     message name, and topic with {field} placeholders
+#   instances      only these. As a mapping, {target} is the name to use, or a
+#                  list of names to publish to each of them
+#   when           only messages with these field values
+#   data_prefix    only messages whose raw data starts with one of these
+#   names          replacement text for a field in the topic
+#   value          publish one field
+#   fields         publish JSON with these fields
+#   pass           publish the whole message as JSON. na_zero: fields where
+#                  'n/a' becomes 0
+#   base           use this instead of the general base
+#   deadband       changes up to this size wait for the next refresh
+#   min_interval   at least this many seconds between changes
+#   event          true when the coach only reports changes. The state is then
+#                  repeated for as long as anything is heard from the coach
+#   stale          publish this when no message came for `timeout` seconds
+# A value is a field name, or a mapping with: field, map, default, na (used for
+# 'n/a'), divide_by (a field), scale, round (decimals), floor (step),
+# wrap_below and wrap_add.
+
+version: 1
+name: 2018 Tiffin Allegro Bus 45OPP
+base: CP
+refresh: 30
+timeout: 60
+
+status:
+  - dgn: TANK_STATUS
+    topic: TANK/{instance}
+    value: {field: relative level, divide_by: resolution, scale: 100, round: 0}
+
+  - dgn: DC_SOURCE_STATUS_SPYDER
+    topic: BATTERY_VOLTS/{target}
+    instances: {1: House, 2: Chassis, 3: House2}
+    value: dc voltage
+    deadband: 0.05
+
+  - dgn: DC_DIMMER_STATUS_3
+    topic: BATTERY_MERGE
+    instances: [143]
+    event: true
+    value: {field: load status, map: {"00": 0, "01": 1}}
+
+  - dgn: GENERATOR_STATUS_1
+    topic: GENERATOR
+    fields:
+      status: status definition
+      runtime: {field: engine run time, scale: 0.016666666666666666, floor: 0.1, round: 1}
+
+  # GenSet, not Genset: this is the name the Home Assistant entities use
+  - dgn: ATS_AC_STATUS_1
+    topic: ATS_AC_STATUS_1/{source}/input/{leg}
+    when: {input output type definition: input}
+    names: &sources {source: {"000": Shore, "001": GenSet}}
+    fields:
+      rms voltage: {field: rms voltage, na: 0}
+      rms current: {field: rms current, na: 0}
+      frequency: {field: frequency, na: 0}
+      fault open ground: {field: fault open ground, map: {"00": 0, "01": 1}, default: 0}
+      fault open neutral: {field: fault open neutral, map: {"00": 0, "01": 1}, default: 0}
+      fault reverse polarity: {field: fault reverse polarity, map: {"00": 0, "01": 1}, default: 0}
+      fault ground current: {field: fault ground current, map: {"00": 0, "01": 1}, default: 0}
+    min_interval: 5
+    deadband: 0.1
+    stale: {rms voltage: 0, rms current: 0, frequency: 0, fault open ground: 0,
+            fault open neutral: 0, fault reverse polarity: 0, fault ground current: 0}
+
+  # This transfer switch sends plain VAr, without the RV-C offset of -32000
+  - dgn: ATS_AC_STATUS_3
+    topic: ATS_AC_STATUS_3/{source}/input/{leg}
+    when: {input output type definition: input}
+    names: *sources
+    fields:
+      waveform definition: waveform definition
+      phase status definition: phase status definition
+      real power: {field: real power, na: 0}
+      reactive power: {field: reactive power, na: 0, wrap_below: -16000, wrap_add: 32000}
+    min_interval: 5
+
+  - {dgn: INVERTER_AC_STATUS_1, topic: "INVERTER_AC_STATUS_1/{instance}", pass: true, min_interval: 5,
+     na_zero: &ac [frequency, real power, rms current, rms voltage, dc voltage, dc amperage]}
+  - {dgn: INVERTER_STATUS, topic: "INVERTER_STATUS/{instance}", pass: true, min_interval: 5}
+  - {dgn: INVERTER_DC_STATUS, topic: "INVERTER_DC_STATUS/{instance}", pass: true, min_interval: 5,
+     na_zero: *ac}
+  - {dgn: CHARGER_AC_STATUS_1, topic: "CHARGER_AC_STATUS_1/{instance}", pass: true, min_interval: 5,
+     na_zero: *ac}
+  - dgn: CHARGER_STATUS
+    topic: CHARGER_STATUS/{instance}
+    pass: true
+    min_interval: 5
+    na_zero: [charge current, charge current percent of maximum, charge voltage, charger temperature F]
+
+  - dgn: THERMOSTAT_AMBIENT_STATUS
+    topic: THERMISTOR_TEMP/{target}
+    instances: {2: Front, 3: Mid, 4: Rear, 6: Wet Bay, 7: Generator Bay}
+    value: ambient temp F
+    deadband: 0.3
+
+  - dgn: CHASSIS_MOBILITY_STATUS
+    topic: IGNITION
+    data_prefix: ["F1", "00"]
+    value: {field: ignition switch status, map: {"00": "off"}, default: "on"}
+
+  - dgn: CHASSIS_MOBILITY_STATUS
+    topic: PARKBRAKE
+    data_prefix: ["F2"]
+    value: {field: park brake status, map: {"00": "off"}, default: "on"}
+
+  - dgn: AC_LOAD_STATUS
+    topic: AC_LOAD_STATUS/{instance}
+    instances: {208: Front AC, 209: Front HP, 210: AquaHot, 211: Engine Heat, 212: Rear Floor Heat,
+                213: Mid AC, 214: Mid HP, 215: Rear AC, 216: Rear HP, 217: Dishwasher, 218: Laundry,
+                219: Front Floor Heat}
+    fields:
+      state: {field: operating status, map: {100: "on", 126.5: shed, reserved: shed}, default: "off"}
+      name: target
+
+  - dgn: DIGITAL_INPUT_STATUS
+    topic: DIGITAL_INPUT_STATUS/{instance}
+    fields:
+      position: position
+      name: {field: instance, map: {1: AquaHot Diesel Enabled, 30: Entry Door}, default: "Input {instance}"}
+
+  # Lock 6 is both cargo locks. 221 is all locks
+  - dgn: LOCK_STATUS
+    topic: LOCK/{target}
+    instances: {1: 1, 2: 6, 3: 6, 221: [0, 1, 6]}
+    event: true
+    value: {field: lock status definition, map: {locked: LOCKED, unlocked: UNLOCKED}}
+
+  # Home Assistant reads these under their RVC topic
+  - {dgn: WATERHEATER_STATUS, topic: "WATERHEATER_STATUS/{instance}", base: RVC, instances: [1],
+     pass: true, deadband: 0.5, min_interval: 5}
+  - {dgn: WATERHEATER_STATUS_2, topic: "WATERHEATER_STATUS_2/{instance}", base: RVC, instances: [1],
+     pass: true, deadband: 0.5, min_interval: 5}
+  - {dgn: CIRCULATION_PUMP_STATUS, topic: "CIRCULATION_PUMP_STATUS/{instance}", base: RVC, instances: [1],
+     pass: true, deadband: 0.5, min_interval: 5}
+
+# Every load that no device below uses gets its level published here
+loads:
+  dgn: DC_DIMMER_STATUS_3
+  topic: DC_DIMMER_STATUS_3/{instance}
+  ignore: [143]
+
+# Loads that are a light, a switch or a fan in Home Assistant. Only these, and
+# the devices below, can be controlled.
+# ac_load: an AC load that is switched together with this one. The electric
+# AquaHot of 2018+ Phaeton, Allegro Bus and Zephyr needs both. The floors have
+# both as well, but there the coach switches them by itself.
+lights:
+  1: {name: Main Ceiling, device: Main, dimmable: true, unique_id: coachproxy-light-Main-Ceiling-1}
+  2: {name: Cockpit Entry, device: Cockpit, dimmable: true, unique_id: coachproxy-light-Cockpit-Entry-2}
+  3: {name: Passenger Side Ceiling, device: Passenger Side, dimmable: true,
+      unique_id: coachproxy-light-Passenger-Side-Ceiling-3}
+  4: {name: Driver Side Ceiling, device: Driver Side, dimmable: true,
+      unique_id: coachproxy-light-Driver-Side-Ceiling-4}
+  6: {name: Passenger Side Slide, device: Passenger Side, dimmable: true,
+      unique_id: coachproxy-light-Passenger-Side-Slide-6}
+  7: {name: Main Sconce, device: Main, dimmable: true, icon: "mdi:wall-sconce-flat",
+      unique_id: coachproxy-light-Main-Sconce-7}
+  8: {name: Driver Side Slide, device: Driver Side, dimmable: true, icon: "mdi:wall-sconce-round",
+      unique_id: coachproxy-light-Driver-Side-Slide-8}
+  9: {name: Main Courtesy, device: Main, dimmable: true, icon: "mdi:led-strip",
+      unique_id: coachproxy-light-Main-Courtesy-9}
+  10: {name: Bedroom Courtesy, device: Bedroom, dimmable: true, icon: "mdi:led-strip",
+       unique_id: coachproxy-light-Bedroom-Courtesy-10}
+  11: {name: Bedroom Sconce, device: Bedroom, dimmable: true, icon: "mdi:wall-sconce-flat",
+       unique_id: coachproxy-light-Bedroom-Sconce-11}
+  12: {name: Bedroom Ceiling, device: Bedroom, dimmable: true,
+       unique_id: coachproxy-light-Bedroom-Ceiling-12}
+  13: {name: Rear Bath Ceiling, device: Rear Bath, unique_id: coachproxy-light-Rear-Bath-Ceiling-13}
+  14: {name: Galley Task, device: Galley, unique_id: coachproxy-light-Galley-Task-14}
+  15: {name: Mid Bath Ceiling, device: Mid Bath, unique_id: coachproxy-light-Mid-Bath-Ceiling-15}
+  16: {name: Mid Bath Vanity, device: Mid Bath, unique_id: coachproxy-light-Mid-Bath-Vanity-16}
+  17: {name: Rear Bath Vanity, device: Rear Bath, unique_id: coachproxy-light-Rear-Bath-Vanity-17}
+  19: {name: Passenger Side Accent, device: Passenger Side, icon: "mdi:led-strip",
+       unique_id: coachproxy-light-Passenger-Side-Accent-19}
+  20: {name: Driver Side Accent, device: Driver Side, icon: "mdi:led-strip",
+       unique_id: coachproxy-light-Driver-Side-Accent-20}
+  21: {name: Bedroom Accent, device: Bedroom, icon: "mdi:led-strip",
+       unique_id: coachproxy-light-Bedroom-Accent-21}
+  28: {name: Closet Ceiling, device: Closet, unique_id: coachproxy-light-Closet-Ceiling-28}
+  73: {name: Exterior Awning, device: Exterior, icon: "mdi:led-strip",
+       unique_id: coachproxy-light-Exterior-Awning-73}
+  74: {name: Exterior Headlights, device: Exterior, icon: "mdi:car-brake-worn-linings",
+       unique_id: coachproxy-light-Exterior-Headlights-74}
+  75: {name: Exterior Door, device: Exterior, icon: "mdi:led-strip",
+       unique_id: coachproxy-light-Exterior-Door-75}
+  76: {name: Exterior Slide Box, device: Exterior, icon: "mdi:led-strip",
+       unique_id: coachproxy-light-Exterior-Slide-Box-76}
+  85: {name: Exterior Undercoach, device: Exterior, icon: "mdi:led-strip",
+       unique_id: coachproxy-light-Exterior-Undercoach-85}
+  86: {name: Exterior Windshield, device: Exterior, unique_id: coachproxy-light-Exterior-Windshield-86}
+  87: {name: Cockpit Map, device: Cockpit, unique_id: coachproxy-light-Cockpit-Map-87}
+  91: {name: Exterior Road, device: Exterior, unique_id: coachproxy-light-Exterior-Road-91}
+  92: {name: Exterior Porch, device: Exterior, unique_id: coachproxy-light-Exterior-Porch-92}
+
+switches:
+  125: {name: Water Pump Switch, icon: "mdi:water-pump", unique_id: coachproxy-switch-Water-Pump-125}
+  129: {name: Electric AquaHot Switch, ac_load: 210, device: AquaHot, icon: "mdi:heating-coil",
+        unique_id: coachproxy-switch-Electric-AquaHot-129}
+  130: {name: Diesel AquaHot Switch, device: AquaHot, icon: "mdi:fire",
+        unique_id: coachproxy-switch-Diesel-AquaHot-130}
+  131: {name: Engine Pre-Heat Switch, device: AquaHot, icon: "mdi:printer-3d-nozzle-heat",
+        unique_id: coachproxy-switch-Engine-Pre-Heat-131}
+
+fans:
+  25: {name: Vent Fan, device: Galley, unique_id: coachproxy-fan-Galley-25}
+  29: {name: Vent Fan, device: Mid Bath, unique_id: coachproxy-fan-Mid-Bath-29}
+  32: {name: Vent Fan, device: Rear Bath, unique_id: coachproxy-fan-Rear-Bath-32}
+
+# instances: the locks to operate one after the other, when not the number itself
+locks:
+  0: {name: All Lock, device: Exterior, unique_id: coachproxy-locks-All-0}
+  1: {name: Door Lock, device: Exterior, unique_id: coachproxy-locks-Door-1}
+  6: {name: Cargo Lock, instances: [2, 3], device: Exterior, unique_id: coachproxy-locks-Cargo-6}
+
+# One load for each speed
+speed_fans:
+  - {name: Ceiling Fan, device: Bedroom, topic: CEILINGFAN, speeds: {35: 1, 36: 2}, id: bedroomceilingfan}
+  - {name: Passenger Fan, device: Cockpit, topic: PASSFAN, speeds: {90: 1, 89: 2}, id: passengerfan}
+
+# One load for each direction of a motor. travel: seconds from open to closed,
+# or {open: 28, close: 26} when these are not the same.
+# run: seconds that the motor is switched on, when that is longer than travel.
+# The coach does not tell where these are, so one that does not move is "stopped".
+# estimate: true shows it as open or closed instead, judged by how long it ran.
+# One that was stopped before the end of its travel is then open, not closed.
+# position: true also shows how far it is open, in percent, from the same estimate.
+# optimistic: true makes Home Assistant always offer both directions, also when
+# the estimate is wrong. That is the default without estimate.
+covers:
+  - {name: Vent Lid, device: Galley, topic: VENT/1, open: 26, close: 27, travel: 10, estimate: true,
+     class: damper, id: vents-1, unique_id: coachproxy-vents-Galley-1}
+  - {name: Vent Lid, device: Mid Bath, topic: VENT/2, open: 30, close: 31, travel: 10, estimate: true,
+     class: damper, id: vents-2, unique_id: coachproxy-vents-Mid-Bath-2}
+  - {name: Vent Lid, device: Rear Bath, topic: VENT/3, open: 33, close: 34, travel: 10, estimate: true,
+     class: damper, id: vents-3, unique_id: coachproxy-vents-Rear-Bath-3}
+  - {name: TV Lift, device: Passenger Side, topic: LIFT/0, open: 43, close: 44, travel: 28, run: 30,
+     estimate: true, position: true, optimistic: true, id: lifts-0,
+     unique_id: coachproxy-lifts-TV-0, icon: "mdi:television-box",
+     command: LIFT/0, payloads: [u, d, s]}
+  - {name: BED Lift, device: Bedroom, topic: LIFT/1, open: 41, close: 42,
+     travel: {open: 28, close: 26}, run: 30, estimate: true, position: true, optimistic: true, id: lifts-1,
+     unique_id: coachproxy-lifts-BED-1, icon: "mdi:bed-empty",
+     command: LIFT/1, payloads: [u, d, s]}
+  - {name: Sofa Day Shade, device: Driver Side, topic: WINDOW_SHADE/1, open: 77, close: 78,
+     travel: 8.1, run: 11, estimate: true, position: true, optimistic: true, class: shutter, id: shade-1,
+     unique_id: coachproxy-shade-Sofa-Day-1}
+  - {name: Sofa Night Shade, device: Driver Side, topic: WINDOW_SHADE/2, open: 79, close: 80,
+     travel: {open: 8.7, close: 8.6}, run: 11, estimate: true, position: true, optimistic: true, class: shutter, id: shade-2,
+     unique_id: coachproxy-shade-Sofa-Night-2}
+  - {name: Entry Door Awning, device: Exterior, topic: AWNING/121, open: 121, close: 122,
+     travel: {open: 11.4, close: 12.5}, run: 15, estimate: true, position: true, optimistic: true, class: awning, id: awning-5,
+     unique_id: coachproxy-awning-Entry-Door-5}
+
+# Shades with their own controller (WINDOW_SHADE_CONTROL_STATUS). A shade can
+# have its own travel, run and so on, instead of the ones for all.
+shades:
+  topic: WINDOW_SHADE/{instance}
+  travel: 30
+  estimate: true
+  position: true
+  optimistic: true
+  instances:
+    3: {name: TV Day Shade, device: Passenger Side, travel: {open: 11.6, close: 11.3}, run: 14,
+        unique_id: coachproxy-shade-Sofa-Day-3}
+    4: {name: TV Night Shade, device: Passenger Side, travel: {open: 14.0, close: 13.1}, run: 16,
+        unique_id: coachproxy-shade-Sofa-Night-4}
+    5: {name: Dining Day Shade, device: Passenger Side, travel: {open: 6.8, close: 6.7}, run: 9,
+        unique_id: coachproxy-shade-Dining-Day-5}
+    6: {name: Dining Night Shade, device: Passenger Side, travel: {open: 7.5, close: 7.2}, run: 10,
+        unique_id: coachproxy-shade-Dining-Night-6}
+    17: {name: Toll Day Shade, device: Cockpit, travel: {open: 16.3, close: 15.9}, run: 19,
+        unique_id: coachproxy-shade-Toll-Day-17}
+    18: {name: Toll Night Shade, device: Cockpit, travel: {open: 20.6, close: 19.5}, run: 23,
+        unique_id: coachproxy-shade-Toll-Night-18}
+    19: {name: Windshield Day Shade, device: Cockpit, travel: {open: 16.0, close: 16.5}, run: 19,
+        unique_id: coachproxy-shade-Windshield-Day-19}
+    20: {name: Windshield Night Shade, device: Cockpit, travel: {open: 17.6, close: 16.1}, run: 20,
+        unique_id: coachproxy-shade-Windshield-Night-20}
+    21: {name: Passenger Day Shade, device: Cockpit, travel: {open: 13.1, close: 12.8}, run: 16,
+        unique_id: coachproxy-shade-Passenger-Day-21}
+    22: {name: Passenger Night Shade, device: Cockpit, travel: {open: 15.2, close: 14.8}, run: 18,
+        unique_id: coachproxy-shade-Passenger-Night-22}
+    23: {name: Entry Shade, device: Cockpit, travel: {open: 20.7, close: 20.3}, run: 23,
+        unique_id: coachproxy-shade-Entry-23}
+
+panels:
+  topic: PANEL/{group}
+  all: 126
+  groups:
+    126: {name: All Panels, device: Main, unique_id: coachproxy-panel-All-Panels-126}
+    129: {name: Entry Panel, device: Cockpit, unique_id: coachproxy-panel-Entry-Panel-129}
+    131: {name: Passenger Slide Panel, device: Passenger Side, unique_id: coachproxy-panel-Passenger-Slide-Panel-131}
+    132: {name: Galley Panel, device: Galley, unique_id: coachproxy-panel-Galley-Panel-132}
+    133: {name: Mid Bath Panel, device: Mid Bath, unique_id: coachproxy-panel-Mid-Bath-Panel-133}
+    134: {name: Rear Bath Panel, device: Rear Bath, unique_id: coachproxy-panel-Rear-Bath-Panel-134}
+    135: {}
+    144: {name: Hall Screen, device: Galley, unique_id: coachproxy-panel-Hall-Screen-144}
+    148: {name: L Bed Screen, device: Bedroom, unique_id: coachproxy-panel-L-Bed-Screen-148}
+    149: {name: M Bed Screen, device: Bedroom, unique_id: coachproxy-panel-M-Bed-Screen-149}
+
+# thermostat, air_conditioner and ambient are instances. heat_load is the load
+# that runs while heating.
+# steps: the only setpoints that the coach itself accepts. The setpoint that is
+# published is then the temperature the user asked for, and not the step the
+# coach is on at the moment.
+# temperature: the topic with the room temperature, when it is not in this one.
+# link: other thermostats that get the same temperature
+# step_up, step_down: DGN and data that move the coach one of the steps
+# range: lowest and highest temperature to choose, when there are no steps
+climate:
+  - {name: Floor, device: Front Zone, topic: CLIMATE/0, thermostat: 0, ambient: 0, heat_load: 37,
+     deadband: 0.3, steps: [68, 77, 86, 95, 104], command: "FLOOR/{what}/0",
+     step_up: 1FED9 FF98660F0100D2EA, step_down: 1FED9 FF98660FFFFFD2EA, id: frontfloorclimate}
+  - {name: Floor, device: Rear Zone, topic: CLIMATE/1, thermostat: 1, ambient: 1, heat_load: 38,
+     deadband: 0.3, steps: [68, 77, 86, 95, 104], command: "FLOOR/{what}/1",
+     step_up: 1FED9 FF98670F0100D2EA, step_down: 1FED9 FF98670FFFFFD2EA, id: rearfloorclimate}
+  - {name: HeatPump, device: Front Zone, topic: CLIMATE/2, thermostat: 2, air_conditioner: 1,
+     temperature: THERMISTOR_TEMP/Front, command: "CLIMATE/{what}/2", link: [5], id: frontclimate}
+  - {name: HeatPump, device: Mid Zone, topic: CLIMATE/3, thermostat: 3, air_conditioner: 2,
+     temperature: THERMISTOR_TEMP/Mid, command: "CLIMATE/{what}/3", id: midclimate}
+  - {name: HeatPump, device: Rear Zone, topic: CLIMATE/4, thermostat: 4, air_conditioner: 3,
+     temperature: THERMISTOR_TEMP/Rear, command: "CLIMATE/{what}/4", link: [6], id: rearclimate}
+  - {name: AquaHot, device: Front Zone, topic: CLIMATE/5, thermostat: 5, heat_load: 132,
+     temperature: THERMISTOR_TEMP/Front, command: "CLIMATE/{what}/5", id: frontahclimate}
+  - {name: AquaHot, device: Rear Zone, topic: CLIMATE/6, thermostat: 6, heat_load: 133,
+     temperature: THERMISTOR_TEMP/Rear, command: "CLIMATE/{what}/6", id: rearahclimate}
+
+# The loads that act as the start and stop buttons of the generator. Holding stop
+# while it is stopped primes it. Times are in seconds.
+# 2018+: start 83, stop 84. 2015 to 2017: start 103, stop 104. 2014: 14 and 18
+generator: {command: GENERATOR, start: 83, stop: 84, prime_time: 5, start_time: 30, stop_time: 30}
+
+# Optional. Lights that the coach switches on by itself when a door opens, for a
+# limited time, and that should go off again. A light that was on already goes
+# back to its level, without the time limit. Only done with --commands auto_off
+# (or all).
+#   load         the light. Left alone unless it is switched on with a time limit
+#   input        the digital input of the door. Without it, a time limit on the
+#                light counts as the door
+#   delay        seconds to wait, default 0.6. The coach repeats its command for
+#                half a second. The light flickers when this is shorter than that
+#   panel        also dim this switch panel, to panel_level percent (default 1)
+# Here: opening the entry door lights the entry light, and the panel at 100%
+auto_off:
+  - {load: 2, input: 30, delay: 0.6, panel: 129, panel_level: 1}
+
+transfer_switch:
+  topic: ATS_STATUS/SOURCE
+  dgn: ATS_AC_STATUS_1
+  sources: {"000": Shore, "001": GenSet}
+
+# Entities for the topics above that are not a device of their own.
+# component, id, name, device, icon   as Home Assistant uses them
+# topic, base   the topic with the state      command   the topic for commands
+# field         take this field from JSON     kind      voltage, power, ...
+# extra         more Home Assistant settings, used as they are
+# repeat        create the list once for each of these, replacing the {words}
+entities:
+  - list:
+      - {component: binary_sensor, id: batterymerge, name: Battery Merge, icon: "mdi:battery-charging-60",
+         topic: BATTERY_MERGE, extra: {payload_on: 1, payload_off: 0}}
+      - {component: sensor, id: housebattery, name: House Battery, icon: "mdi:battery",
+         topic: BATTERY_VOLTS/House, kind: voltage}
+      - {component: sensor, id: chassisbattery, name: Chassis Battery, icon: "mdi:battery",
+         topic: BATTERY_VOLTS/Chassis, kind: voltage}
+      - {component: binary_sensor, id: parkbrake, name: Park Brake, device: Chassis,
+         icon: "mdi:car-brake-parking", topic: PARKBRAKE, extra: {payload_on: "on", payload_off: "off"}}
+      - {component: binary_sensor, id: ignition, name: Ignition, device: Chassis, icon: "mdi:engine",
+         topic: IGNITION, extra: {payload_on: "on", payload_off: "off", device_class: running}}
+      - {component: binary_sensor, id: digital-input-30, name: Entry Door, device: Chassis,
+         unique_id: coachproxy-input-Entry-Door-30, topic: DIGITAL_INPUT_STATUS/30, field: position,
+         extra: {payload_on: "1", payload_off: "0", device_class: door}}
+      - {component: sensor, id: atssource, name: Source, device: ATS, icon: "mdi:power-settings",
+         topic: ATS_STATUS/SOURCE}
+
+  - repeat:
+      - {id: wetbaytemp, name: Wet Bay, zone: Wet Bay}
+      - {id: fronttemp, name: Front, zone: Front}
+      - {id: midtemp, name: Mid, zone: Mid}
+      - {id: reartemp, name: Rear, zone: Rear}
+      - {id: genbaytemp, name: GenSet Bay, zone: Generator Bay}
+    list:
+      - {component: sensor, id: "{id}", name: "{name} Temperature", device: Chassis,
+         topic: "THERMISTOR_TEMP/{zone}", kind: temperature}
+
+  - list:
+      - {component: sensor, id: "tanks-{n}", name: "{name}", icon: "mdi:car-coolant-level",
+         unique_id: "coachproxy-tanks-{short}-{n}", topic: "TANK/{n}", kind: percent}
+    repeat:
+      - {n: 0, name: Fresh Tank, short: Fresh}
+      - {n: 1, name: Black Tank, short: Black}
+      - {n: 2, name: Grey Tank, short: Grey}
+
+  - list:
+      - {component: sensor, id: "ac-load-{n}", name: "{name}", device: AC Loads, icon: "mdi:sine-wave",
+         unique_id: "coachproxy-ac-load-{short}-{n}", topic: "AC_LOAD_STATUS/{n}", field: state}
+    repeat:
+      - {n: 208, name: Front AC, short: Front-AC}
+      - {n: 209, name: Front HP, short: Front-HP}
+      - {n: 210, name: AquaHot, short: AquaHot}
+      - {n: 211, name: Engine Heater, short: Engine-Heater}
+      - {n: 212, name: Rear Floor, short: Rear-Floor}
+      - {n: 213, name: Mid AC, short: Mid-AC}
+      - {n: 214, name: Mid HP, short: Mid-HP}
+      - {n: 215, name: Rear AC, short: Rear-AC}
+      - {n: 216, name: Rear HP, short: Rear-HP}
+      - {n: 217, name: Dishwasher, short: Dishwasher}
+      - {n: 218, name: Laundry, short: Laundry}
+      - {n: 219, name: Front Floor, short: Front-Floor}
+
+  - list:
+      - {component: sensor, id: "digital-input-{n}", name: "Input {n}", device: Digital Inputs,
+         unique_id: "coachproxy-input-Input-{n}-{n}", topic: "DIGITAL_INPUT_STATUS/{n}", field: position}
+    repeat: [{n: 7}, {n: 28}, {n: 97}, {n: 98}, {n: 99}, {n: 100}, {n: 101}, {n: 102}, {n: 103},
+             {n: 104}, {n: 129}, {n: 176}, {n: 177}, {n: 178}, {n: 179}]
+
+  # Generator
+  - list:
+      - {component: binary_sensor, id: generator, name: Status, device: GenSet, topic: GENERATOR, field: status,
+         extra: {payload_on: running, payload_off: stopped, device_class: moving}}
+      - {component: sensor, id: generator_runtime, name: Runtime, device: GenSet, topic: GENERATOR,
+         field: runtime, kind: duration}
+      - {component: button, id: generator_start, name: Start, device: GenSet, icon: "mdi:engine",
+         command: GENERATOR, extra: {payload_press: start}}
+      - {component: button, id: generator_stop, name: Stop, device: GenSet, icon: "mdi:engine-off-outline",
+         command: GENERATOR, extra: {payload_press: stop}}
+
+  # Both legs of shore power and of the generator
+  - repeat:
+      - {source: Shore, id: shore, n: 1, leg: 0}
+      - {source: Shore, id: shore, n: 2, leg: 1}
+      - {source: GenSet, id: genset, n: 1, leg: 0}
+      - {source: GenSet, id: genset, n: 2, leg: 1}
+    list:
+      - {component: sensor, id: "{id}voltage{n}", name: "Leg {n} Voltage", device: "{source}",
+         icon: "mdi:sine-wave", topic: "ATS_AC_STATUS_1/{source}/input/{leg}", field: rms voltage, kind: voltage}
+      - {component: sensor, id: "{id}current{n}", name: "Leg {n} Current", device: "{source}",
+         icon: "mdi:current-ac", topic: "ATS_AC_STATUS_1/{source}/input/{leg}", field: rms current, kind: current}
+      - {component: sensor, id: "{id}frequency{n}", name: "Leg {n} Frequency", device: "{source}",
+         icon: "mdi:sine-wave", topic: "ATS_AC_STATUS_1/{source}/input/{leg}", field: frequency, kind: frequency}
+      - {component: sensor, id: "{id}waveform{n}", name: "Leg {n} Waveform", device: "{source}",
+         topic: "ATS_AC_STATUS_3/{source}/input/{leg}", field: waveform definition}
+      - {component: sensor, id: "{id}phase{n}", name: "Leg {n} Phase", device: "{source}",
+         topic: "ATS_AC_STATUS_3/{source}/input/{leg}", field: phase status definition}
+      - {component: sensor, id: "{id}realpower{n}", name: "Leg {n} Real Power", device: "{source}",
+         topic: "ATS_AC_STATUS_3/{source}/input/{leg}", field: real power, kind: power}
+      - {component: sensor, id: "{id}reactivepower{n}", name: "Leg {n} Reactive Power", device: "{source}",
+         topic: "ATS_AC_STATUS_3/{source}/input/{leg}", field: reactive power, kind: reactive_power}
+      - {component: binary_sensor, id: "{id}openground{n}", name: "Leg {n} Open Ground", device: "{source}",
+         topic: "ATS_AC_STATUS_1/{source}/input/{leg}", field: fault open ground,
+         extra: &fault {device_class: safety, entity_category: diagnostic, payload_on: "1", payload_off: "0"}}
+      - {component: binary_sensor, id: "{id}openneutral{n}", name: "Leg {n} Open Neutral", device: "{source}",
+         topic: "ATS_AC_STATUS_1/{source}/input/{leg}", field: fault open neutral, extra: *fault}
+      - {component: binary_sensor, id: "{id}openreversepolarity{n}", name: "Leg {n} Reverse Polarity",
+         device: "{source}", topic: "ATS_AC_STATUS_1/{source}/input/{leg}", field: fault reverse polarity,
+         extra: *fault}
+      - {component: binary_sensor, id: "{id}groundcurrent{n}", name: "Leg {n} Ground Current", device: "{source}",
+         topic: "ATS_AC_STATUS_1/{source}/input/{leg}", field: fault ground current, extra: *fault}
+
+  # Inverter and charger
+  - list:
+      - {component: sensor, id: inverteroutputvoltage, name: Output AC Voltage, device: Magnum MS2818,
+         icon: "mdi:sine-wave", topic: INVERTER_AC_STATUS_1/1, kind: voltage,
+         field: rms voltage}
+      - {component: sensor, id: inverteroutputcurrent, name: Output AC Current, device: Magnum MS2818,
+         icon: "mdi:current-ac", topic: INVERTER_AC_STATUS_1/1, kind: current,
+         field: rms current}
+      - {component: sensor, id: inverteroutputfrequency, name: Output AC Frequency, device: Magnum MS2818,
+         icon: "mdi:sine-wave", topic: INVERTER_AC_STATUS_1/1, kind: frequency,
+         field: frequency}
+      - {component: sensor, id: inverterdcvoltage, name: Inverter DC Voltage, device: Magnum MS2818,
+         icon: "mdi:current-dc", topic: INVERTER_DC_STATUS/1, kind: voltage,
+         field: dc voltage}
+      - {component: sensor, id: inverterdccurrent, name: Inverter DC Current, device: Magnum MS2818,
+         icon: "mdi:current-dc", topic: INVERTER_DC_STATUS/1, kind: current,
+         field: dc amperage}
+      - {component: sensor, id: inverterstatus, name: Inverter Status, device: Magnum MS2818,
+         icon: "mdi:list-status", topic: INVERTER_STATUS/1,
+         field: status definition}
+      - {component: sensor, id: chargerinputvoltage, name: Input AC Voltage, device: Magnum MS2818,
+         icon: "mdi:sine-wave", topic: CHARGER_AC_STATUS_1/1, kind: voltage,
+         field: rms voltage}
+      - {component: sensor, id: chargerinputcurrent, name: Input AC Current, device: Magnum MS2818,
+         icon: "mdi:current-ac", topic: CHARGER_AC_STATUS_1/1, kind: current,
+         field: rms current}
+      - {component: sensor, id: chargerinputfrequency, name: Input AC Frequency, device: Magnum MS2818,
+         icon: "mdi:sine-wave", topic: CHARGER_AC_STATUS_1/1, kind: frequency,
+         field: frequency}
+      - {component: sensor, id: chargerstatus, name: Charger State, device: Magnum MS2818,
+         icon: "mdi:list-status", topic: CHARGER_STATUS/1,
+         field: operating state definition}
+      - {component: sensor, id: chargerdcchargevoltage, name: Charging Voltage, device: Magnum MS2818,
+         icon: "mdi:current-dc", topic: CHARGER_STATUS/1, kind: voltage,
+         field: charge voltage}
+      - {component: sensor, id: chargerdcchargecurrent, name: Charging Current, device: Magnum MS2818,
+         icon: "mdi:current-dc", topic: CHARGER_STATUS/1, kind: current,
+         field: charge current}
+      - {component: sensor, id: chargerdcchargepower, name: Charging Power, device: Magnum MS2818,
+         icon: "mdi:current-dc", topic: CHARGER_STATUS/1, kind: power,
+         extra:
+           {value_template: "{{ ((value_json['charge current'] | float) *
+             (value_json['charge voltage'] | float)) | round(1) }}"}}
+
+  # AquaHot
+  - list:
+      - {component: binary_sensor, id: digital-input-1, name: Diesel AquaHot Operational, device: AquaHot,
+         unique_id: coachproxy-input-Diesel-AquaHot-Operational-1, topic: DIGITAL_INPUT_STATUS/1, field: position,
+         extra: {payload_on: "1", payload_off: "0", device_class: heat}}
+      - {component: sensor, id: aquahotwatertemp, name: Water Temperature, device: AquaHot,
+         icon: "mdi:coolant-temperature", topic: WATERHEATER_STATUS/1, base: RVC, kind: temperature,
+         field: water temperature F}
+      - {component: binary_sensor, id: aquahotburnerstatus, name: Burner Status, device: AquaHot,
+         icon: "mdi:fire", topic: WATERHEATER_STATUS/1, base: RVC,
+         extra:
+           {value_template: "{% if (value_json['burner status'] | float) > 0 %}ON{% else %}OFF{% endif %}"}}
+      - {component: binary_sensor, id: aquahotburnerfailure, name: Burner Failure to Ignite, device: AquaHot,
+         icon: "mdi:fire-alert", topic: WATERHEATER_STATUS/1, base: RVC,
+         extra:
+           {value_template: "{% if (value_json['failure to ignite status'] | float) > 0 %}ON{% else %}OFF{% endif %}"}}
+      - {component: binary_sensor, id: aquahotelectricelement, name: Electric Element, device: AquaHot,
+         icon: "mdi:heat-wave", topic: WATERHEATER_STATUS_2/1, base: RVC,
+         extra:
+           {value_template: "{% if (value_json['electric high element temperature status'] | float) > 0
+             %}ON{% else %}OFF{% endif %}"}}
+      - {component: binary_sensor, id: aquahotthermostatdemand, name: Thermostat Demand, device: AquaHot,
+         icon: "mdi:heat-wave", topic: WATERHEATER_STATUS/1, base: RVC,
+         extra:
+           {value_template: "{% if (value_json['thermostat status'] | float) > 0 %}ON{% else %}OFF{% endif %}"}}
+      - {component: binary_sensor, id: aquahotcircpump, name: Circulation Pump 1, device: AquaHot,
+         icon: "mdi:pump", topic: CIRCULATION_PUMP_STATUS/1, base: RVC,
+         extra: {value_template: "{{ value_json['output status definition'] | upper }}"}}
+      - {component: sensor, id: aquahotmode, name: Mode, device: AquaHot,
+         icon: "mdi:list-status", topic: WATERHEATER_STATUS/1, base: RVC,
+         field: operating modes definition}
+
+  # Climate zones
+  - repeat: [{zone: Front, id: front, n: 2}, {zone: Mid, id: mid, n: 3}, {zone: Rear, id: rear, n: 4}]
+    list:
+      - {component: sensor, id: "{id}heatpumpfanspeed", name: Fan Speed, device: "{zone} Zone", icon: "mdi:fan",
+         topic: "CLIMATE/{n}", field: fanspeed, extra: {entity_category: diagnostic}}
+  - repeat: [{zone: Front, id: front, n: 5}, {zone: Rear, id: rear, n: 6}]
+    list:
+      - {component: binary_sensor, id: "{id}ahheatactive", name: "{zone} AH Heat Active", device: "{zone} Zone",
+         topic: "CLIMATE/{n}",
+         extra: {device_class: heat, entity_category: diagnostic,
+                 value_template: "{{ 'ON' if value_json['action'] == 'heating' else 'OFF' }}"}}
+
+# Home Assistant creates the entities by itself from this (MQTT discovery).
+# unique_id is how it recognizes an entity. Do not change one later: it would
+# become a new entity, without the history. The name can be changed freely.
+#   node          part of the discovery topics and of the ids
+#   unique_ids    the pattern for entities that have no unique_id of their own
+#   main_device   the device that all others belong to
+#   device        settings for all other devices
+#   device_ids    short names for the ids of devices
+#   availability  topic that tells if the coach can be reached, or false
+discovery:
+  node: coachproxy
+  unique_ids: "{component}_{id}"
+  main_device: {identifiers: CoachProxy, name: CoachProxy, manufacturer: CoachProxy, model: "3.0", sw_version: "3.1.3"}
+  device: {manufacturer: Spyder Controls, model: G12, sw_version: "1.0"}
+  device_ids: {AC Loads: acloads, Digital Inputs: digitalinputs}
