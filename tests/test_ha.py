@@ -1,0 +1,445 @@
+import copy
+import importlib.util
+import json
+import re
+import types
+
+import pytest
+from conftest import ROOT, rvc2mqtt
+
+module_spec = importlib.util.spec_from_file_location("rvc2ha", ROOT / "usr" / "bin" / "rvc2ha.py")
+rvc2ha = importlib.util.module_from_spec(module_spec)
+module_spec.loader.exec_module(rvc2ha)
+
+COACHES = sorted((ROOT / "etc" / "rvc" / "coaches").glob("*.yml"))
+TIFFIN = ROOT / "etc" / "rvc" / "coaches" / "tiffin-allegro-bus-2018.yml"
+
+
+class Coach:
+    """Raw CAN data in, published states out, with the real decoder between."""
+
+    def __init__(self, spec, config=None):
+        self.now = 1000.0
+        self.sent = []
+        self.decoder = rvc2mqtt.Decoder(spec)
+        self.config = config or rvc2ha.load_config(TIFFIN)
+        self.publisher = rvc2ha.Publisher(lambda t, p: self.sent.append((t, p)))
+        self.engine = rvc2ha.Engine(self.config, self.publisher)
+
+    def can(self, dgn, data):
+        message = self.decoder.decode(dgn, bytes.fromhex(data))
+        self.engine.feed(message["name"], json.loads(json.dumps(message)), self.now)
+
+    def load(self, number, level):
+        self.can("1FEDA", "{:02X}7C{:02X}FCFF0104FF".format(number, level * 2))
+
+    def wait(self, seconds):
+        for _ in range(int(seconds * 4)):
+            self.now += 0.25
+            self.engine.poll(self.now)
+
+    def take(self):
+        sent, self.sent[:] = list(self.sent), []
+        return sent
+
+
+@pytest.fixture
+def coach(spec):
+    return Coach(spec)
+
+
+# When to publish
+
+def test_unchanged_state_is_repeated_every_30_seconds_only(coach):
+    for _ in range(90):
+        coach.can("1FFB7", "001414FFFFFFFFFF")
+        coach.wait(1)
+    assert coach.take() == [("CP/TANK/0", "100")] * 4      # at 0, 30, 60 and 90 s
+
+
+def test_change_is_published_at_once(coach):
+    coach.load(1, 0)
+    coach.wait(1)
+    coach.load(1, 100)
+    assert coach.take() == [("CP/DC_DIMMER_STATUS_3/1", "0"), ("CP/DC_DIMMER_STATUS_3/1", "100")]
+
+
+def test_small_change_waits_for_the_refresh(coach):
+    publisher = coach.publisher
+    publisher.offer("t", 70.0, 1000, deadband=0.3)
+    publisher.offer("t", 70.2, 1001, deadband=0.3)
+    assert len(coach.sent) == 1
+    publisher.poll(1030)
+    assert coach.sent[-1] == ("t", "70.2")
+    publisher.offer("t", 71.0, 1031, deadband=0.3)
+    assert coach.sent[-1] == ("t", "71.0")
+
+
+def test_deadband_does_not_hide_text_and_keys():
+    assert not rvc2ha.similar({"a": "00"}, {"a": "01"}, 5)
+    assert not rvc2ha.similar({"a": 1}, {"b": 1}, 5)
+    assert not rvc2ha.similar({"a": 1, "m": "off"}, {"a": 1, "m": "heat"}, 5)
+
+
+def test_min_interval_delays_but_keeps_the_last_change(coach):
+    publisher = coach.publisher
+    for second in range(4):
+        publisher.offer("t", second, 1000 + second, min_interval=5)
+        publisher.poll(1000 + second)
+    assert coach.take() == [("t", "0")]
+    publisher.poll(1005)
+    assert coach.take() == [("t", "3")]
+
+
+def test_silent_load_is_repeated_while_the_bus_is_alive(coach):
+    coach.load(1, 50)
+    for _ in range(300):
+        coach.can("1FFB7", "001414FFFFFFFFFF")
+        coach.wait(1)
+    assert coach.take().count(("CP/DC_DIMMER_STATUS_3/1", "50")) == 11
+
+
+def test_nothing_is_repeated_when_the_bus_is_dead(coach):
+    coach.load(1, 50)
+    coach.can("1FFB7", "001414FFFFFFFFFF")
+    coach.wait(300)
+    assert len(coach.take()) == 4       # both at 0 and 30 s
+
+
+def test_silent_periodic_source_is_not_repeated(coach):
+    coach.can("1FFB7", "001414FFFFFFFFFF")
+    for _ in range(200):
+        coach.load(1, 0)
+        coach.wait(1)
+    assert [t for t, _ in coach.take()].count("CP/TANK/0") == 2
+
+
+def test_everything_is_sent_again_after_reconnecting(coach):
+    coach.load(1, 50)
+    coach.take()
+    coach.publisher.resend()
+    coach.engine.poll(coach.now)
+    assert coach.take() == [("CP/DC_DIMMER_STATUS_3/1", "50")]
+
+
+# States
+
+@pytest.mark.parametrize("dgn, data, topic, payload", [
+    ("1FFB7", "020714FFFFFFFFFF", "CP/TANK/2", "35"),
+    ("10FFD", "01FF030100000000", "CP/BATTERY_VOLTS/House", "12.95"),
+    ("1FFDC", "00FC0B0100FFFFFF", "CP/GENERATOR", {"status": "stopped", "runtime": 1143.4}),
+    ("1FFF4", "F100000000000000", "CP/IGNITION", "off"),
+    ("1FFF4", "F200000000000000", "CP/PARKBRAKE", "off"),
+    ("1E210", "1E01FFFFFFFFFFFF", "CP/DIGITAL_INPUT_STATUS/30", {"position": 1, "name": "Entry Door"}),
+    ("1E210", "0701FFFFFFFFFFFF", "CP/DIGITAL_INPUT_STATUS/7", {"position": 1, "name": "Input 7"}),
+    ("1FFBF", "D0FFC8700010FFFF", "CP/AC_LOAD_STATUS/208", {"state": "on", "name": "Front AC"}),
+    ("1FFBF", "D0FF00700010FFFF", "CP/AC_LOAD_STATUS/208", {"state": "off", "name": "Front AC"}),
+    ("1FFBF", "D0FFFD700010FFFF", "CP/AC_LOAD_STATUS/208", {"state": "shed", "name": "Front AC"}),
+    ("1FEDA", "8F7CC8FCFF0104FF", "CP/BATTERY_MERGE", "1"),
+    ("1FED9", "FF9064FFFFFF00FF", "CP/PANEL/144", "50"),
+])
+def test_state(coach, dgn, data, topic, payload):
+    coach.can(dgn, data)
+    (sent_topic, sent), = coach.take()
+    assert sent_topic == topic
+    assert (json.loads(sent) if isinstance(payload, dict) else sent) == payload
+
+
+def test_level_not_available_is_ignored(coach):
+    coach.can("1FEDA", "017CFFFCFF0104FF")
+    assert coach.take() == []
+
+
+def test_all_panels(coach):
+    coach.can("1FED9", "FF7EC8FFFFFF00FF")
+    sent = dict(coach.take())
+    assert len(sent) == 10 and set(sent.values()) == {"100"}
+
+
+def test_all_locks(coach):
+    coach.engine.feed("LOCK_STATUS", {"instance": 221, "lock status definition": "locked"}, coach.now)
+    assert dict(coach.take()) == {"CP/LOCK/0": "LOCKED", "CP/LOCK/1": "LOCKED", "CP/LOCK/6": "LOCKED"}
+
+
+def test_message_is_passed_without_time_and_raw_data(coach):
+    coach.engine.feed("WATERHEATER_STATUS", {"instance": 1, "pktepoch": 5, "data": "01", "x": 1}, coach.now)
+    assert coach.take() == [("RVC/WATERHEATER_STATUS/1", '{"instance":1,"x":1}')]
+
+
+def test_transfer_switch(coach):
+    def ats(source, amps):
+        coach.engine.feed("ATS_AC_STATUS_1", {
+            "instance": 6, "rms voltage": 120.0, "rms current": amps, "frequency": 60.0,
+            "input output type definition": "input", "source": source, "leg": "0"}, coach.now)
+
+    ats("000", 5.0)
+    sent = dict(coach.take())
+    assert sent["CP/ATS_STATUS/SOURCE"] == "Shore"
+    assert json.loads(sent["CP/ATS_AC_STATUS_1/Shore/input/0"])["rms voltage"] == 120
+    ats("001", "n/a")
+    sent = dict(coach.take())
+    assert "CP/ATS_STATUS/SOURCE" not in sent       # an idle generator does not hide shore power
+    assert json.loads(sent["CP/ATS_AC_STATUS_1/GenSet/input/0"])["rms current"] == 0
+    coach.wait(61)
+    sent = dict(coach.take())
+    assert sent["CP/ATS_STATUS/SOURCE"] == "None"
+    assert json.loads(sent["CP/ATS_AC_STATUS_1/Shore/input/0"])["rms voltage"] == 0
+
+
+# Devices made of loads
+
+def test_speed_fan(coach):
+    coach.load(35, 100)
+    coach.load(36, 0)
+    coach.load(36, 100)     # the new speed may be reported before the old one stops
+    coach.load(35, 0)
+    coach.load(36, 0)
+    assert [p for t, p in coach.take() if t == "CP/CEILINGFAN"] == ["1", "2", "0"]
+
+
+def test_cover_ends_open_or_closed(coach):
+    coach.load(44, 0)
+    assert coach.take() == []       # not known before it moves
+    for load, level in ((43, 100), (43, 100), (43, 0), (44, 100), (44, 0), (43, 0)):
+        coach.load(load, level)
+    assert coach.take() == [("CP/LIFT/0", s) for s in ("opening", "open", "closing", "closed")]
+
+
+def test_shade_moves_for_the_duration_of_the_command(coach):
+    idle = "03FF0000FF220FFF"
+    coach.can("1FEDE", idle)
+    assert coach.take() == []
+    coach.can("1FEDF", "03FFC8450A00FFFF")      # close for 10 s
+    coach.can("1FEDE", idle)                    # sent before the motor starts
+    assert coach.take() == [("CP/WINDOW_SHADE/3", "closing")]
+    coach.wait(9)
+    assert coach.take() == []
+    coach.wait(2)
+    assert coach.take() == [("CP/WINDOW_SHADE/3", "closed")]
+
+
+def test_shade_follows_the_motor(coach):
+    def status(motor, forward):
+        coach.engine.feed("WINDOW_SHADE_CONTROL_STATUS", {
+            "instance": 4, "motor status definition": motor, "forward status definition": forward,
+            "reverse status definition": "inactive"}, coach.now)
+    status("active", "active")
+    status("inactive", "inactive")
+    assert coach.take() == [("CP/WINDOW_SHADE/4", "opening"), ("CP/WINDOW_SHADE/4", "open")]
+
+
+def test_shade_ignores_lock_commands(coach):
+    coach.can("1FEDF", "03FF0022FF00FFFF")
+    assert coach.take() == []
+
+
+# Climate
+
+def last(coach, topic):
+    return json.loads([p for t, p in coach.take() if t == topic][-1])
+
+
+def test_climate_with_air_conditioner(coach):
+    coach.can("1FFE1", "0101FFFFC8C8FF00")
+    assert coach.take() == []       # needs the thermostat first
+    coach.can("1FFE2", "0201C86224622400")
+    assert last(coach, "CP/CLIMATE/2") == {
+        "mode": "cool", "fanmode": "auto", "fanspeed_set": "high", "setpoint": 64,
+        "fanspeed": "high", "action": "cooling"}
+
+
+def test_climate_with_heat_load(coach):
+    coach.can("1FFE2", "0002004025202200")
+    coach.can("1FF9C", "00E025FFFFFFFFFF")
+    state = last(coach, "CP/CLIMATE/0")
+    assert (state["mode"], state["setpoint"], state["action"]) == ("heat", 77, "idle")
+    assert "measured" in state
+    coach.load(37, 100)
+    assert last(coach, "CP/CLIMATE/0")["action"] == "heating"
+    coach.load(37, 0)
+    assert last(coach, "CP/CLIMATE/0")["action"] == "idle"
+    assert not coach.take()
+
+
+# Restart
+
+def test_restored_states_are_repeated_and_fresh_ones_win(coach):
+    coach.load(1, 0)
+    for topic, payload in {"CP/DC_DIMMER_STATUS_3/1": "100", "CP/DC_DIMMER_STATUS_3/2": "40",
+                           "CP/DC_DIMMER_STATUS_3/35": "9", "CP/LOCK/6": "LOCKED", "CP/LIFT/0": "opening",
+                           "CP/TANK/0": "5", "OTHER/LOCK/6": "x", "CP/UNKNOWN": "1"}.items():
+        coach.engine.restore(topic, payload, coach.now)
+    coach.take()
+    coach.wait(30)
+    assert dict(coach.take()) == {"CP/DC_DIMMER_STATUS_3/1": "0", "CP/DC_DIMMER_STATUS_3/2": "40",
+                                  "CP/LOCK/6": "LOCKED", "CP/LIFT/0": "open"}
+
+
+def test_restored_fan_can_be_turned_off(coach):
+    coach.engine.restore("CP/CEILINGFAN", "1", coach.now)
+    coach.load(35, 0)
+    assert coach.take() == [("CP/CEILINGFAN", "0")]
+
+
+def test_restored_heating_stays_until_the_load_reports(coach):
+    coach.engine.restore("CP/CLIMATE/0", '{"mode":"heat","action":"heating"}', coach.now)
+    coach.can("1FFE2", "0002004025202200")
+    assert last(coach, "CP/CLIMATE/0")["action"] == "heating"
+
+
+# Floor heat with fixed steps
+
+FLOOR = "CPCOMMAND/FLOOR/SET/0"
+
+
+def floor_status(coach, setpoint):
+    coach.engine.feed("THERMOSTAT_STATUS_1", {
+        "instance": 0, "operating mode definition": "heat", "fan mode definition": "auto",
+        "fan speed": 0.0, "setpoint temp heat F": float(setpoint)}, coach.now)
+
+
+def setpoints(coach):
+    return [json.loads(p)["setpoint"] for t, p in coach.take() if t == "CP/CLIMATE/0"]
+
+
+def test_target_between_steps_does_not_follow_the_coach(coach):
+    floor_status(coach, 68)
+    coach.engine.command(FLOOR, "73", coach.now)
+    for step in (68, 77, 77, 68, 77):       # the controller switches between the steps
+        coach.wait(25)
+        floor_status(coach, step)
+    assert set(setpoints(coach)[1:]) == {73}
+
+
+def test_new_target_survives_until_the_coach_follows(coach):
+    floor_status(coach, 68)
+    coach.engine.command(FLOOR, "95", coach.now)
+    coach.wait(5)
+    floor_status(coach, 68)
+    assert setpoints(coach) == [68, 95]
+    coach.wait(20)
+    floor_status(coach, 95)
+    assert set(setpoints(coach)) <= {95}
+
+
+@pytest.mark.parametrize("target, keypad", [("73", 86), ("77", 86)])
+def test_keypad_change_becomes_the_target(coach, target, keypad):
+    floor_status(coach, 77)
+    coach.engine.command(FLOOR, target, coach.now)
+    coach.wait(21)
+    floor_status(coach, keypad)
+    assert setpoints(coach)[-1] == keypad
+
+
+@pytest.mark.parametrize("payload", ["67", "105", "", "nan", "heat"])
+def test_target_out_of_range_is_ignored(coach, payload):
+    floor_status(coach, 77)
+    coach.engine.command(FLOOR, payload, coach.now)
+    assert setpoints(coach) == [77]
+
+
+def test_target_is_restored_before_anything_is_published(coach):
+    coach.engine.restoring = True
+    floor_status(coach, 77)
+    coach.engine.restore("CP/CLIMATE/0", '{"mode":"heat","setpoint":73,"action":"idle"}', coach.now)
+    assert coach.take() == []
+    coach.engine.restoring = False
+    floor_status(coach, 77)
+    assert setpoints(coach) == [73]
+
+
+def test_old_target_does_not_replace_a_new_command(coach):
+    coach.engine.command(FLOOR, "80", coach.now)
+    coach.engine.restore("CP/CLIMATE/0", '{"setpoint":73}', coach.now)
+    floor_status(coach, 77)
+    assert setpoints(coach) == [80]
+
+
+def test_retained_command_is_ignored(coach):
+    target = FakeClient()
+    service = rvc2ha.Service(coach.engine, FakeClient(), target, clock=lambda: coach.now)
+    target.on_message(target, None, message(FLOOR, b"80", retain=True))
+    assert service.events.empty()
+    target.on_message(target, None, message(FLOOR, b"80"))
+    drain(service, coach)
+    assert coach.engine.targets["CLIMATE/0"].value == 80
+
+
+# Definition files
+
+@pytest.mark.parametrize("path", COACHES, ids=lambda p: p.stem)
+def test_coach_file_matches_the_spec(path, spec):
+    config = rvc2ha.load_config(path)
+    engine = rvc2ha.Engine(config, rvc2ha.Publisher(None))
+    names = {entry["name"] for entry in spec.values() if isinstance(entry, dict) and "name" in entry}
+    assert engine.handlers.keys() <= names
+
+
+@pytest.mark.parametrize("change, message", [
+    (lambda c: c.update(version=2), "version"),
+    (lambda c: c.update(refresh=0), "refresh"),
+    (lambda c: c.update(typo=1), "unknown typo"),
+    (lambda c: c["status"][0].update(topc="x"), "unknown topc"),
+    (lambda c: c["status"][0].pop("value"), "needs one of"),
+    (lambda c: c["status"][0]["value"].update(scal=1), "unknown scal"),
+    (lambda c: c["covers"][0].pop("close"), "missing close"),
+    (lambda c: c["covers"][0].update(open=30), "load 30 is used by"),
+    (lambda c: c["covers"][0].update(open="26"), "not a number"),
+    (lambda c: c.pop("loads"), "loads: missing"),
+    (lambda c: c["climate"][0].pop("steps"), "need each other"),
+    (lambda c: c["climate"][0].update(steps=[77, 68]), "rising numbers"),
+])
+def test_mistakes_are_reported(change, message):
+    config = copy.deepcopy(rvc2ha.load_config(TIFFIN))
+    change(config)
+    with pytest.raises(rvc2ha.ConfigError, match=re.escape(message)):
+        rvc2ha.check_config(config)
+
+
+# Service
+
+class FakeClient:
+    def __init__(self):
+        self.calls = []
+
+    def subscribe(self, topics):
+        self.calls.append(("subscribe", topics))
+
+    def unsubscribe(self, topic):
+        self.calls.append(("unsubscribe", topic))
+
+
+def message(topic, payload, retain=False):
+    return types.SimpleNamespace(topic=topic, payload=payload, retain=retain)
+
+
+def drain(service, coach):
+    while not service.events.empty():
+        service.handle(service.events.get(), coach.now)
+
+
+def test_service(coach, capsys):
+    source, target = FakeClient(), FakeClient()
+    service = rvc2ha.Service(coach.engine, source, target, clock=lambda: coach.now)
+    source.on_connect(source, None, {}, 0)
+    topics = [t for t, _ in source.calls[0][1]]
+    assert "RVC/DC_DIMMER_STATUS_3/#" in topics and "RVC/DM_1/#" not in topics
+    target.on_connect(target, None, {}, 0)
+    commands = [("subscribe", "CPCOMMAND/FLOOR/SET/0"), ("subscribe", "CPCOMMAND/FLOOR/SET/1")]
+    assert target.calls == commands + [("subscribe", "CP/#")]
+    target.on_message(target, None, message("CP/DC_DIMMER_STATUS_3/2", b"40", retain=True))
+    target.on_message(target, None, message("CP/DC_DIMMER_STATUS_3/3", b"40"))
+    body = json.dumps({"instance": 1, "operating status (brightness)": 100.0}).encode()
+    source.on_message(source, None, message("RVC/DC_DIMMER_STATUS_3/1", body, retain=True))
+    for bad in (b"{", b"[]", b"\xff"):
+        source.on_message(source, None, message("RVC/DC_DIMMER_STATUS_3/1", bad))
+    drain(service, coach)
+    assert coach.take() == []
+    source.on_message(source, None, message("RVC/DC_DIMMER_STATUS_3/1", body))
+    drain(service, coach)
+    assert coach.take() == [("CP/DC_DIMMER_STATUS_3/1", "100")]
+    target.on_connect(target, None, {}, 0)      # reconnected: publish again, do not restore
+    drain(service, coach)
+    coach.engine.poll(coach.now)
+    assert target.calls[3:] == commands
+    assert dict(coach.take()) == {"CP/DC_DIMMER_STATUS_3/1": "100", "CP/DC_DIMMER_STATUS_3/2": "40"}

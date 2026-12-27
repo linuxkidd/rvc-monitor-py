@@ -71,6 +71,28 @@ mosquitto_pub -t RVC/transmit/19FEDB99 -m 01FFC80100FF00FF
 * Anyone who can publish to the broker can send the allowed commands. Protect
   the broker with a password when other devices can reach it.
 
+## Home Assistant
+
+`rvc2ha.py` turns the messages of `rvc2mqtt.py` into one topic per device for Home Assistant. It is a
+separate, optional service. For now it only publishes states; it does not handle commands.
+
+A state is published when it changes. An unchanged state is repeated every 30 seconds, instead of each
+time the coach sends it, to keep the Home Assistant database small. Many loads are only reported by the
+coach when they change. These are repeated from memory while the coach is heard, and are taken over from
+the retained topics after a restart.
+
+Loads and instances differ between coaches, so they are in a definition file. Copy the closest one from
+`etc/rvc/coaches/` to `/etc/rvc/coach.yml` and change the numbers. The settings are explained at the top
+of that file.
+
+```
+rvc2ha.py --check -c coach.yml                     # check the file
+rvc2ha.py --dry-run -c coach.yml -r BROKER         # print the states, publish nothing
+rvc2ha.py --shadow TEST -c coach.yml -b HA_BROKER  # publish to TEST/CP/... to compare
+```
+
+Contributions of definition files for other coaches are welcome.
+
 ## Upgrading from earlier versions
 
 * **Add `-x commands` to `OPTS`** in `/etc/default/rvc2mqtt` if you send commands.
