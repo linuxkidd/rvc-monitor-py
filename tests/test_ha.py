@@ -183,7 +183,18 @@ def test_transfer_switch(coach):
     coach.wait(61)
     sent = dict(coach.take())
     assert sent["CP/ATS_STATUS/SOURCE"] == "None"
-    assert json.loads(sent["CP/ATS_AC_STATUS_1/Shore/input/0"])["rms voltage"] == 0
+    assert json.loads(sent["CP/ATS_AC_STATUS_1/Shore/input/0"])["rms voltage"] is None
+
+
+@pytest.mark.parametrize("first, source, value", [("86", "Shore", None), ("96", "GenSet", 0)])
+def test_power_without_a_measurement(coach, first, source, value):
+    """Shore power is unknown then. The generator does not run."""
+    coach.can("1FFAD", first + "FFFFFFFFFFFF00")
+    coach.can("1FFAB", first + "3CFFFFFFFFFFFF")
+    sent = {t: json.loads(p) for t, p in coach.take() if t.startswith("CP/ATS_AC")}
+    voltage, power = (sent["CP/ATS_AC_STATUS_{}/{}/input/1".format(n, source)] for n in (1, 3))
+    assert voltage["rms voltage"] == voltage["rms current"] == voltage["frequency"] == value
+    assert power["real power"] == power["reactive power"] == value
 
 
 # Devices made of loads

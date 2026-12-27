@@ -63,19 +63,35 @@ status:
       status: status definition
       runtime: {field: engine run time, scale: 0.016666666666666666, floor: 0.1, round: 1}
 
+  # Shore power is unknown without a measurement: 0 V would look like a
+  # disconnected cable. The generator really has 0 V while it does not run.
   # GenSet, not Genset: this is the name the Home Assistant entities use
   - dgn: ATS_AC_STATUS_1
-    topic: ATS_AC_STATUS_1/{source}/input/{leg}
-    when: {input output type definition: input}
-    names: &sources {source: {"000": Shore, "001": GenSet}}
+    topic: ATS_AC_STATUS_1/Shore/input/{leg}
+    when: &shore {input output type definition: input, source: "000"}
+    fields:
+      rms voltage: rms voltage
+      rms current: rms current
+      frequency: frequency
+      fault open ground: &openground {field: fault open ground, map: {"00": 0, "01": 1}, default: 0}
+      fault open neutral: &openneutral {field: fault open neutral, map: {"00": 0, "01": 1}, default: 0}
+      fault reverse polarity: &polarity {field: fault reverse polarity, map: {"00": 0, "01": 1}, default: 0}
+      fault ground current: &groundcurrent {field: fault ground current, map: {"00": 0, "01": 1}, default: 0}
+    min_interval: 5
+    deadband: 0.1
+    stale: {rms voltage: null, rms current: null, frequency: null, fault open ground: 0,
+            fault open neutral: 0, fault reverse polarity: 0, fault ground current: 0}
+  - dgn: ATS_AC_STATUS_1
+    topic: ATS_AC_STATUS_1/GenSet/input/{leg}
+    when: &genset {input output type definition: input, source: "001"}
     fields:
       rms voltage: {field: rms voltage, na: 0}
       rms current: {field: rms current, na: 0}
       frequency: {field: frequency, na: 0}
-      fault open ground: {field: fault open ground, map: {"00": 0, "01": 1}, default: 0}
-      fault open neutral: {field: fault open neutral, map: {"00": 0, "01": 1}, default: 0}
-      fault reverse polarity: {field: fault reverse polarity, map: {"00": 0, "01": 1}, default: 0}
-      fault ground current: {field: fault ground current, map: {"00": 0, "01": 1}, default: 0}
+      fault open ground: *openground
+      fault open neutral: *openneutral
+      fault reverse polarity: *polarity
+      fault ground current: *groundcurrent
     min_interval: 5
     deadband: 0.1
     stale: {rms voltage: 0, rms current: 0, frequency: 0, fault open ground: 0,
@@ -83,9 +99,17 @@ status:
 
   # This transfer switch sends plain VAr, without the RV-C offset of -32000
   - dgn: ATS_AC_STATUS_3
-    topic: ATS_AC_STATUS_3/{source}/input/{leg}
-    when: {input output type definition: input}
-    names: *sources
+    topic: ATS_AC_STATUS_3/Shore/input/{leg}
+    when: *shore
+    fields:
+      waveform definition: waveform definition
+      phase status definition: phase status definition
+      real power: real power
+      reactive power: {field: reactive power, wrap_below: -16000, wrap_add: 32000}
+    min_interval: 5
+  - dgn: ATS_AC_STATUS_3
+    topic: ATS_AC_STATUS_3/GenSet/input/{leg}
+    when: *genset
     fields:
       waveform definition: waveform definition
       phase status definition: phase status definition
