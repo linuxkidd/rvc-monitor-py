@@ -88,6 +88,12 @@ def test_real_acknowledgment(decoder):
     assert result["acknowledged dgn"] == "1FEDB"
 
 
+def test_real_light_switch_press(decoder):
+    result = decode(decoder, "1E20A", "FEDB03C8010AFFFF")
+    assert (result["target dgn"], result["instance"]) == ("FEDB", 3)
+    assert decoder.topic(result) == "DIGITAL_INPUT_EVENT/3"
+
+
 @pytest.mark.parametrize("data", ["", "01", "0102030405060708"])
 def test_any_length_is_safe(decoder, spec, data):
     for key in list(spec) + ["12345"]:

@@ -6866,6 +6866,18 @@ API_VERSION: 2
       type: uint16
       unit: Deg C
 
+1E20A:
+  name: DIGITAL_INPUT_EVENT
+  comment: Not part of RV-C. Worked out from a 2018 Tiffin Allegro Bus, where it is sent when a momentary light switch is pressed. Bytes 3-5 are unknown, and were always C8 01 0A.
+  parameters:
+    - byte: 0-1
+      name: target dgn
+      type: hex
+      comment: Low 16 bits of the DGN that the lighting controller sends next. FEDB is DC_DIMMER_COMMAND_2.
+    - byte: 2
+      name: instance
+      type: uint8
+
 '1E210':
   name: DIGITAL_INPUT_STATUS
   alias: 1FFB8
