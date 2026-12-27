@@ -34,8 +34,9 @@ options:
   -t, --topic TOPIC     MQTT topic prefix
   -p, --pstrings        Send parameterized strings to mqtt
   -x, --transmit DGNS   Allow sending these DGNs from MQTT to the CAN bus. A comma
-                        separated list of names or hex DGNs, or 'commands' for every
-                        *_COMMAND
+                        separated list of names or hex DGNs, 'commands' for every
+                        *_COMMAND, or 'all' for any DGN, even those not in the spec
+                        file
   -a, --address HEX     First source address to try to claim (default: DF)
   --no-address-claim    Send with the source address given in the MQTT topic. Not RV-C
                         compliant
@@ -46,6 +47,11 @@ options:
 Nothing is sent to the CAN bus unless `--transmit` allows it. For example,
 `--transmit commands` allows every `*_COMMAND` DGN in the spec file, and
 `--transmit DC_DIMMER_COMMAND_2,1FED9` allows only those two.
+
+`--transmit all` turns this check off, so that any DGN can be sent, even one that
+is not in the spec file. That includes resets, address claims and proprietary
+messages, so use it only when you trust everyone who can publish to the broker.
+The CAN ID and data must still be valid.
 
 Publish the data bytes, in hex, to `RVC/transmit/<CAN ID>`:
 

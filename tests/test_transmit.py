@@ -215,6 +215,15 @@ def test_allowed_dgns(decoder):
         rvc2mqtt.allowed_dgns(decoder, "NO_SUCH_DGN")
 
 
+def test_transmit_all(decoder):
+    allowed = rvc2mqtt.allowed_dgns(decoder, "all")
+    for can_id, dgn in (("19FEDA99", 0x1FEDA), ("19123499", 0x11234)):     # Status, unknown
+        assert rvc2mqtt.parse_command("RVC/transmit/" + can_id, b"01", decoder, allowed)[1] == dgn
+    for can_id, payload in (("39FEDB99", b"01"), ("1BFEDB99", b"01"), ("19FEDB99", b"zz")):
+        with pytest.raises(ValueError):
+            rvc2mqtt.parse_command("RVC/transmit/" + can_id, payload, decoder, allowed)
+
+
 def test_parse_command(decoder):
     def parse(topic, payload):
         return rvc2mqtt.parse_command("RVC/transmit/" + topic, payload, decoder, {"1FEDB"})

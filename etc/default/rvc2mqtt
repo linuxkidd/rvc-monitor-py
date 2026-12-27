@@ -24,8 +24,8 @@
 #
 #   -x DGNS, --transmit DGNS
 #                         Allow sending these DGNs from MQTT to the CAN bus:
-#                         names or hex DGNs separated by commas, or "commands"
-#                         for every *_COMMAND
+#                         names or hex DGNs separated by commas, "commands"
+#                         for every *_COMMAND, or "all" for any DGN
 #                         default: nothing can be sent
 #
 #   Run rvc2mqtt.py --help for the rest. The MQTT password, when needed,

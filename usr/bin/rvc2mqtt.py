@@ -289,15 +289,23 @@ class Reassembler:
 # ---------------------------------------------------------------------------
 # Transmitting
 
+ANY_DGN = "ALL"
+
+
 def allowed_dgns(decoder, selection):
-    """Turn the --transmit argument into a set of spec keys."""
+    """Turn the --transmit argument into a set of spec keys.
+
+    The set contains ANY_DGN when every DGN may be sent, even unknown ones.
+    """
     allowed = set()
     names = collections.defaultdict(set)
     for key, entry in decoder.spec.items():
         if isinstance(entry, dict) and not key.startswith("Z"):
             names[entry["name"].upper()].add(key)
     for item in filter(None, (part.strip().upper() for part in selection.split(","))):
-        if item == "COMMANDS":
+        if item == ANY_DGN:
+            allowed.add(ANY_DGN)
+        elif item == "COMMANDS":
             for name, keys in names.items():
                 if "COMMAND" in name:
                     allowed |= keys
@@ -321,7 +329,7 @@ def parse_command(topic, payload, decoder, allowed):
     if not re.fullmatch(rb"(?:[0-9A-Fa-f]{2}){1,8}", payload):
         raise ValueError("payload must be 1 to 8 bytes in hex")
     priority, dgn, source = parse_can_id(can_id)
-    if decoder.find("{0:05X}".format(dgn)) not in allowed:
+    if ANY_DGN not in allowed and decoder.find("{0:05X}".format(dgn)) not in allowed:
         raise ValueError("DGN {0:05X} is not enabled by --transmit".format(dgn))
     # Every message has 8 bytes and unused bytes are FF (4.5.1, 4.5.2)
     return priority, dgn, source, bytes.fromhex(payload.decode("ascii")).ljust(8, b"\xff")
@@ -754,7 +762,8 @@ def parse_args(argv=None):
                         help="Send parameterized strings to mqtt")
     parser.add_argument("-x", "--transmit", default="", metavar="DGNS",
                         help="Allow sending these DGNs from MQTT to the CAN bus. A comma separated "
-                        "list of names or hex DGNs, or 'commands' for every *_COMMAND")
+                        "list of names or hex DGNs, 'commands' for every *_COMMAND, or 'all' "
+                        "for any DGN, even those not in the spec file")
     parser.add_argument("-a", "--address", default="DF", metavar="HEX",
                         help="First source address to try to claim (default: DF)")
     parser.add_argument("--no-address-claim", action="store_true",
