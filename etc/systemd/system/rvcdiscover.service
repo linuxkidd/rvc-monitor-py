@@ -1,0 +1,17 @@
+[Unit]
+Description=Find the loads and sensors of the coach
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Restart=always
+RestartSec=5
+DynamicUser=yes
+StateDirectory=rvcdiscover
+Nice=10
+MemoryMax=150M
+EnvironmentFile=-/etc/default/rvcdiscover
+ExecStart=/usr/bin/rvcdiscover.py -d /var/lib/rvcdiscover/found.db $OPTS
+
+[Install]
+WantedBy=multi-user.target

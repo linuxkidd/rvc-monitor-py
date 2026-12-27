@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coach discovery</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Coach discovery</h1>
+  <p id="status" role="status">Connecting…</p>
+</header>
+
+<main>
+  <form id="login" class="card" hidden>
+    <h2>Password</h2>
+    <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+    <button class="primary">Open</button>
+    <p class="error" role="alert"></p>
+  </form>
+
+  <div id="app" hidden>
+    <section class="card" id="identify">
+      <h2>Which one is it?</h2>
+      <p id="identify-help">Press Start, then use the coach's own switch for one item, two or three times.
+        Whatever changes shows up here.</p>
+      <button id="identify-button" class="primary" aria-pressed="false">Start</button>
+      <ul id="identify-list" class="rows"></ul>
+    </section>
+
+    <section>
+      <h2>New <span class="count" id="count-new"></span></h2>
+      <p class="hint" id="empty-new">Nothing new. Items appear here when the coach uses them for the first time.</p>
+      <ul class="rows" id="list-new"></ul>
+    </section>
+
+    <section>
+      <h2>Added <span class="count" id="count-added"></span></h2>
+      <p class="hint" id="empty-added">Nothing yet.</p>
+      <ul class="rows" id="list-added"></ul>
+      <div class="actions">
+        <label id="coach-name">Name of the coach <input value="My coach" maxlength="60"></label>
+        <button id="preview-button">Show the coach file</button>
+      </div>
+      <div id="preview" hidden>
+        <p id="preview-result" role="status"></p>
+        <div class="actions"><button id="copy">Copy</button></div>
+        <pre tabindex="0" aria-label="Coach file"></pre>
+      </div>
+    </section>
+
+    <details><summary>Dismissed <span class="count" id="count-dismissed"></span></summary>
+      <ul class="rows" id="list-dismissed"></ul></details>
+    <details><summary>Already in the coach file <span class="count" id="count-known"></span></summary>
+      <ul class="rows" id="list-known"></ul></details>
+    <details><summary>No data, or not used <span class="count" id="count-nodata"></span></summary>
+      <ul class="rows" id="list-nodata"></ul></details>
+    <details><summary>Other messages, not supported here yet <span class="count" id="count-other"></span></summary>
+      <ul class="rows" id="list-other"></ul></details>
+  </div>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
