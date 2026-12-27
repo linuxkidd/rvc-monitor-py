@@ -658,7 +658,7 @@ def test_climate_mode_and_fan(bus):
     ("LIFT/2", "u"), ("LIFT/0", "$(reboot)"), ("LOCK/3", "LOCK"), ("LOCK/1", "lock"),
     ("WINDOW_SHADE/3", "4 133"), ("WINDOW_SHADE/3", "3 34"), ("WINDOW_SHADE/99", "99 133"),
     ("PANEL/1", "50"), ("CEILINGFAN", "3"), ("CLIMATE/SET/2", "120"), ("CLIMATE/SET/0", "70"),
-    ("CLIMATE/{what}/2", "70"), ("FLOOR/SET/0", "110"), ("FLOOR/SET/0", "x"), ("FLOOR/SET/2", "73"), ("GENERATOR", "start"), ("OTHER", "1")])
+    ("CLIMATE/{what}/2", "70"), ("FLOOR/SET/0", "110"), ("FLOOR/SET/0", "x"), ("FLOOR/SET/2", "73"), ("GENERATOR", "start"), ("GENERATOR", "1"), ("OTHER", "1")])
 def test_refused_commands(bus, topic, payload):
     assert not bus.do(topic, payload)
     bus.commander.poll(bus.coach.now + 60)
@@ -688,11 +688,196 @@ def test_all_loads_at_once_cannot_be_configured(load):
 
 def test_command_options():
     assert rvc2ha.parse_args([]).commands == set()
+    assert "generator" not in rvc2ha.parse_args(["--commands", "all"]).commands
+    assert rvc2ha.parse_args(["--commands", "all,generator"]).commands == set(rvc2ha.Commander.TYPES)
     assert rvc2ha.parse_args(["--commands", "loads, locks"]).commands == {"loads", "locks"}
     for wrong in (["--commands", "lights"], ["--commands", "loads", "--shadow", "TEST"],
                   ["--commands", "all", "--dry-run"]):
         with pytest.raises(SystemExit):
             rvc2ha.parse_args(wrong)
+
+
+# Generator
+
+START, STOP = 83, 84
+
+
+class Engine:
+    """A generator with two buttons. It keeps the time limits, as the coach does."""
+
+    def __init__(self, coach, bus, cranks=4):
+        self.coach, self.bus, self.cranks = coach, bus, cranks
+        self.generator = bus.commander.generator
+        self.pressed, self.log, self.state, self.reports, self.began = {}, [], "stopped", True, coach.now
+        self.run(1)
+
+    def sync(self):
+        for kind, dgn, data in self.bus.raw:
+            assert (kind, dgn) == ("generator", "1FEDB")
+            load, command, duration = data[0], data[3], data[4]
+            if command == rvc2ha.Commander.ON_DURATION:
+                assert duration < 60        # never without a limit
+                self.pressed[load] = self.coach.now + duration
+                self.log.append((round(self.coach.now - self.began), "press", load))
+            else:
+                assert command == rvc2ha.Commander.STOP
+                if self.pressed.pop(load, None):
+                    self.log.append((round(self.coach.now - self.began), "release", load))
+        self.bus.raw.clear()
+        assert len(self.pressed) < 2        # never both buttons
+
+    def do(self, payload):
+        done = self.bus.do("GENERATOR", payload)
+        self.sync()
+        return done
+
+    def run(self, seconds, program=True):
+        cranking = 0
+        for _ in range(int(seconds * 4)):
+            self.coach.now += 0.25
+            self.pressed = {k: t for k, t in self.pressed.items() if t > self.coach.now}
+            if START in self.pressed and self.state in ("stopped", "cranking"):
+                self.state, cranking = "cranking", cranking + 0.25
+                if self.cranks is not None and cranking >= self.cranks:
+                    self.state = "running"
+            elif self.state == "cranking":
+                self.state, cranking = "stopped", 0
+            elif STOP in self.pressed and self.state == "running":
+                self.state = "stopped"
+            if program:
+                if self.reports:
+                    self.generator.status({"status definition": self.state}, self.coach.now)
+                self.bus.commander.poll(self.coach.now)
+                self.sync()
+
+
+@pytest.fixture
+def genset(coach, bus):
+    return Engine(coach, bus)
+
+
+def test_generator_start_and_stop(genset):
+    genset.began = genset.coach.now
+    assert genset.do("start")
+    genset.run(60)
+    assert genset.state == "running" and genset.pressed == {}
+    assert genset.log == [(0, "press", STOP), (5, "release", STOP), (6, "press", START), (10, "release", START)]
+    genset.log.clear()
+    assert genset.do("stop")
+    genset.run(60)
+    assert genset.state == "stopped" and genset.pressed == {}
+    assert [entry[1:] for entry in genset.log] == [("press", STOP), ("release", STOP)]
+
+
+def test_generator_start_bytes(coach, bus):
+    """As the Perl script, except for the time limit."""
+    bus.commander.generator.status({"status definition": "stopped"}, coach.now)
+    assert bus.do("GENERATOR", "start")
+    for _ in range(8):
+        coach.now += 1
+        bus.commander.generator.status({"status definition": "stopped"}, coach.now)
+    assert [data.hex().upper() for _, _, data in bus.raw] == [
+        "54FFC8010700FFFF", "54FFC804FF00FFFF", "53FFC8012000FFFF"]
+
+
+def test_generator_that_does_not_start(genset):
+    genset.cranks = None
+    genset.began = genset.coach.now
+    genset.do("start")
+    genset.run(120)
+    assert genset.log[-2:] == [(6, "press", START), (36, "release", START)]
+    assert genset.pressed == {} and genset.generator.phase is None
+
+
+@pytest.mark.parametrize("after", [0, 3, 5.5, 8])
+def test_stop_cancels_a_start(genset, after):
+    genset.do("start")
+    genset.run(after)
+    assert genset.do("stop")
+    assert START not in genset.pressed
+    genset.run(90)
+    assert genset.state == "stopped" and genset.pressed == {}
+    assert ("press", START) not in [entry[1:] for entry in genset.log if entry[0] > after + 2]
+
+
+@pytest.mark.parametrize("after", [2, 8])
+def test_silent_generator_aborts_a_start(genset, after):
+    genset.do("start")
+    genset.run(after)
+    genset.reports = False
+    genset.run(7)
+    assert genset.pressed == {} and genset.generator.phase is None
+    assert not genset.do("start")
+
+
+@pytest.mark.parametrize("after, load", [(2, STOP), (8, START)])
+def test_button_is_released_when_the_program_dies(genset, after, load):
+    genset.cranks = None
+    genset.do("start")
+    genset.run(after)
+    assert load in genset.pressed
+    genset.run(35, program=False)
+    assert genset.pressed == {}
+
+
+@pytest.mark.parametrize("after", [2, 8])
+def test_buttons_are_released_at_shutdown(genset, after):
+    genset.do("start")
+    genset.run(after)
+    assert genset.pressed
+    genset.bus.commander.close()
+    genset.sync()
+    assert genset.pressed == {}
+    genset.bus.commander.close()
+    assert genset.bus.raw == []
+
+
+def test_generator_fault_aborts_a_start(genset):
+    genset.do("start")
+    genset.run(8)
+    genset.state = "fault"
+    genset.run(1)
+    assert genset.pressed == {} and genset.generator.phase is None
+
+
+def test_generator_can_start_after_a_fault(genset):
+    genset.state = "fault"
+    genset.run(1)
+    assert genset.do("start")
+    genset.run(8)
+    assert START in genset.pressed
+
+
+@pytest.mark.parametrize("state", ["cranking", "priming", "preheat", "configuration mode", None])
+def test_generator_is_not_started_while_it_is_busy(coach, bus, state):
+    bus.commander.generator.status({"status definition": state}, coach.now)
+    assert not bus.do("GENERATOR", "start")
+    assert bus.raw == []
+
+
+def test_running_generator_is_not_started_again(genset):
+    genset.state = "running"
+    genset.run(1)
+    assert genset.do("start")
+    genset.run(60)
+    assert genset.log == []
+
+
+def test_second_start_is_ignored(genset):
+    genset.do("start")
+    assert not genset.do("start")
+    genset.run(60)
+    assert len([entry for entry in genset.log if entry[1:] == ("press", START)]) == 1
+
+
+def test_stop_works_without_a_state(coach, bus):
+    assert bus.do("GENERATOR", "stop")
+    assert [(data[0], data[3], data[4]) for _, _, data in bus.raw] == [(START, 4, 255), (STOP, 1, 32)]
+    bus.raw.clear()
+    bus.commander.poll(coach.now + 29)
+    assert bus.raw == []
+    bus.commander.poll(coach.now + 30)
+    assert [(data[0], data[3]) for _, _, data in bus.raw] == [(START, 4), (STOP, 4)]
 
 
 # Floors with fixed steps
@@ -844,6 +1029,9 @@ def test_coach_file_matches_the_spec(path, spec):
     (lambda c: c["lights"].update({"x": {"name": "X"}}), "not a number"),
     (lambda c: c["shades"]["instances"][3].update(nme="x"), "unknown nme"),
     (lambda c: c["entities"][0]["list"][1].update(kind="volt"), "unknown kind"),
+    (lambda c: c["generator"].update(start=84), "load 84 is used by"),
+    (lambda c: c["generator"].update(start=26), "load 26 is used by"),
+    (lambda c: c["generator"].update(start_time=200), "1 to 60 seconds"),
     (lambda c: c["covers"][3].pop("payloads"), "command needs payloads"),
     (lambda c: c["climate"][0].update(steps=[77, 68]), "rising numbers"),
 ])

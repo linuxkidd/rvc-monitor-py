@@ -79,6 +79,7 @@ SINGLE = {
     "shades": ({"topic"}, {"instances", "travel"}),
     "panels": ({"topic", "groups"}, {"all"}),
     "transfer_switch": ({"topic", "dgn", "sources"}, set()),
+    "generator": ({"command", "start", "stop"}, {"prime_time", "start_time", "stop_time"}),
     "discovery": ({"node", "main_device"}, {"prefix", "unique_ids", "device", "device_ids", "availability"}),
 }
 # Sections with an entity for each number
@@ -174,6 +175,11 @@ def check_config(config):
         if ("command" in cover) != ("payloads" in cover) or len(cover.get("payloads", "123")) != 3:
             raise ConfigError(cover["topic"] + ": command needs payloads for open, close and stop")
 
+    for key in ("prime_time", "start_time", "stop_time"):
+        seconds = config.get("generator", {}).get(key, 5)
+        if number(seconds) is None or not 1 <= seconds <= 60:
+            raise ConfigError("generator: {} must be 1 to 60 seconds".format(key))
+
     used = {}
     for section, loads in load_users(config):
         for load in loads:
@@ -205,6 +211,8 @@ def load_users(config):
     for zone in config.get("climate", []):
         if "heat_load" in zone:
             yield zone["topic"], [zone["heat_load"]]
+    if "generator" in config:
+        yield "generator", [config["generator"]["start"], config["generator"]["stop"]]
 
 
 def load_config(path):
@@ -788,6 +796,125 @@ def transmit_topic(prefix, dgn):
     return "{}/transmit/{:08X}".format(prefix, 6 << 26 | int(dgn, 16) << 8 | 0xFE)
 
 
+class Generator:
+    """Start and stop a generator with the loads that act as its two buttons.
+
+    Holding the stop button while the generator is stopped primes it. A button
+    is always pressed with a time limit, so that the coach releases it when this
+    program, a broker or the network fails.
+    """
+
+    ENGINE_ON = ("running", "engine run only", "test mode", "voltage adjust mode", "fault bypass mode")
+    FRESH = 5       # seconds that a state may be old
+    MARGIN = 2      # seconds that the time limit is longer than the planned time
+    PAUSE = 1       # seconds between the two buttons
+
+    def __init__(self, config, press, release):
+        """press(load, seconds) and release(load) operate a button."""
+        self.press, self.release = press, release
+        self.start_load, self.stop_load = config["start"], config["stop"]
+        self.prime_time = config.get("prime_time", 5)
+        self.start_time = config.get("start_time", 30)
+        self.stop_time = config.get("stop_time", 30)
+        self.state, self.seen = None, -math.inf
+        self.phase = None       # None, prime, pause, start or stop
+        self.until = None
+        self.had_fault = False
+
+    def status(self, message, now):
+        """From GENERATOR_STATUS_1."""
+        self.state, self.seen = message.get("status definition"), now
+        self.poll(now)
+
+    def fresh(self, now):
+        return now - self.seen <= self.FRESH
+
+    def command(self, payload, now):
+        if payload == "start":
+            return self.start(now)
+        if payload == "stop":
+            return self.stop(now)
+        return False
+
+    def start(self, now):
+        if self.phase is not None:
+            log("Generator: busy, start ignored")
+            return False
+        if not self.fresh(now):
+            log("Generator: not started, its state is not known")
+            return False
+        if self.state in self.ENGINE_ON:
+            log("Generator: already running")
+            self.release_all()
+            return True
+        if self.state not in ("stopped", "fault"):
+            log("Generator: not started, it is in state {}".format(self.state))
+            return False
+        self.had_fault = self.state == "fault"
+        log("Generator: priming")
+        self.enter("prime", self.prime_time, now)
+        self.press(self.stop_load, self.prime_time + self.MARGIN)
+        return True
+
+    def stop(self, now):
+        """Always possible, also during a start and when the state is not known."""
+        if self.phase == "stop":
+            return True
+        self.release(self.start_load)
+        if self.phase is None and self.fresh(now) and self.state == "stopped":
+            log("Generator: already stopped")
+            self.release(self.stop_load)
+            return True
+        log("Generator: stopping")
+        self.enter("stop", self.stop_time, now)
+        self.press(self.stop_load, self.stop_time + self.MARGIN)
+        return True
+
+    def enter(self, phase, seconds, now):
+        self.phase, self.until = phase, now + seconds
+
+    def release_all(self):
+        self.release(self.start_load)
+        self.release(self.stop_load)
+
+    def finish(self, text):
+        self.release_all()
+        self.phase = None
+        log("Generator: " + text)
+
+    def poll(self, now):
+        if self.phase is None:
+            return
+        if self.phase == "stop":
+            # Without a state the button is held for the whole time
+            if self.fresh(now) and self.state == "stopped" and now >= self.until - self.stop_time + 1:
+                self.finish("stopped")
+            elif now >= self.until:
+                self.finish("did not report that it stopped")
+            return
+        if not self.fresh(now):
+            self.finish("start aborted, its state is not known any more")
+        elif self.state in self.ENGINE_ON:
+            self.finish("started")
+        elif self.state == "fault" and not self.had_fault:
+            self.finish("start aborted, it reports a fault")
+        elif now >= self.until:
+            if self.phase == "prime":
+                self.release(self.stop_load)
+                self.enter("pause", self.PAUSE, now)
+            elif self.phase == "pause":
+                log("Generator: starting")
+                self.enter("start", self.start_time, now)
+                self.press(self.start_load, self.start_time + self.MARGIN)
+            else:
+                self.finish("did not start")
+
+    def close(self):
+        """Do not leave a button pressed when the program stops."""
+        if self.phase is not None:
+            self.finish("interrupted")
+
+
 class Commander:
     """Translate the commands of Home Assistant to RV-C messages.
 
@@ -798,7 +925,7 @@ class Commander:
     # DC_DIMMER_COMMAND_2 commands
     SET_LEVEL, ON_DURATION, ON, OFF, STOP, TOGGLE, MEMORY_OFF, RAMP = 0, 1, 2, 3, 4, 5, 6, 21
     FOREVER = 255
-    TYPES = ("loads", "covers", "fans", "locks", "shades", "panels", "climate", "floors")
+    TYPES = ("loads", "covers", "fans", "locks", "shades", "panels", "climate", "floors", "generator")
     LOCK_GAP = 2        # seconds between locks, as they draw a lot of current
 
     def __init__(self, config, send):
@@ -810,6 +937,12 @@ class Commander:
         self.loads = {}
         for section in ("lights", "switches", "fans"):
             self.loads.update(config.get(section, {}))
+        self.generator = None
+        if "generator" in config:
+            self.generator = Generator(
+                config["generator"],
+                lambda load, seconds: self.dimmer("generator", load, self.ON_DURATION, 100, math.ceil(seconds)),
+                lambda load: self.dimmer("generator", load, self.STOP))
 
     def handle(self, topic, payload, now):
         if not topic.startswith(self.base):
@@ -818,6 +951,8 @@ class Commander:
         fans = {fan["topic"]: fan for fan in self.config.get("speed_fans", [])}
         if topic[len(self.base):] in fans:
             return self.speed_fan(fans[topic[len(self.base):]], payload)
+        if self.generator is not None and topic == self.base + self.config["generator"]["command"]:
+            return self.generator.command(payload, now)
         action = {"DC_DIMMER_COMMAND_2": self.load, "DC_DIMMER_PAIR": self.pair, "LIFT": self.lift,
                   "LOCK": self.lock, "WINDOW_SHADE": self.shade, "PANEL": self.panel,
                   "CLIMATE": self.climate, "FLOOR": self.floor}.get(name)
@@ -828,6 +963,12 @@ class Commander:
         self.waiting = [item for item in self.waiting if item[0] > now]
         for _, kind, _, dgn, data in due:
             self.send(kind, dgn, data)
+        if self.generator is not None:
+            self.generator.poll(now)
+
+    def close(self):
+        if self.generator is not None:
+            self.generator.close()
 
     @staticmethod
     def level(payload):
@@ -1338,8 +1479,9 @@ def parse_args(argv=None):
     parser.add_argument("--shadow", metavar="PREFIX",
                         help="For comparing: put PREFIX/ before every topic, and do not retain")
     parser.add_argument("--commands", default="", metavar="TYPES",
-                        help="Carry out these types of commands: 'all', or a comma separated list of "
-                        + ", ".join(Commander.TYPES) + ". Default: none")
+                        help="Carry out these types of commands: a comma separated list of "
+                        + ", ".join(Commander.TYPES) + ". 'all' is all but the generator, "
+                        "which must be named: 'all,generator'. Default: none")
     parser.add_argument("--log-commands", action="store_true",
                         help="Report what would be sent for all other commands")
     parser.add_argument("--dry-run", action="store_true", help="Print instead of publishing")
@@ -1348,8 +1490,8 @@ def parse_args(argv=None):
     parser.add_argument("--check", action="store_true", help="Check the definition file and exit")
     args = parser.parse_args(argv)
     args.commands = {word.strip() for word in args.commands.split(",") if word.strip()}
-    if args.commands == {"all"}:
-        args.commands = set(Commander.TYPES)
+    if "all" in args.commands:      # starting an engine must be a separate decision
+        args.commands = args.commands - {"all"} | set(Commander.TYPES) - {"generator"}
     if args.commands - set(Commander.TYPES):
         parser.error("--commands: unknown " + ", ".join(sorted(args.commands - set(Commander.TYPES))))
     if args.commands and (args.shadow or args.dry_run):
@@ -1407,6 +1549,8 @@ def main(argv=None):
         engine.step = commander.step
         for floor in engine.targets.values():
             floor.controlled = "floors" in args.commands
+        if commander.generator is not None:
+            engine.on("GENERATOR_STATUS_1", commander.generator.status)
     service = Service(engine, source, target, args.topic, discovery=discovery,
                       commander=commander)
     if target is not None and discovery is not None:
@@ -1424,7 +1568,11 @@ def main(argv=None):
     for client, broker, cafile in clients:
         client.connect_async(*host_port(broker, 8883 if cafile else 1883))
         client.loop_start()     # keeps trying until the broker answers
-    service.run()
+    try:
+        service.run()
+    finally:
+        if commander is not None:
+            commander.close()
     if target is not None and discovery is not None:
         send(discovery.status_topic(), "offline")
     for client, _, _ in clients:

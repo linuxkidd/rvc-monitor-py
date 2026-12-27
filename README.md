@@ -98,9 +98,10 @@ An entity that you remove from the file stays in Home Assistant until you clear 
 `mosquitto_pub -r -n -t homeassistant/.../config`.
 
 Commands from Home Assistant are only carried out for the types that you list with `--commands`, such as
-`--commands loads,covers`, or `--commands all`. They are sent through `rvc2mqtt.py`, which needs
+`--commands loads,covers`, or `--commands all`. That does not include the generator, because it starts an
+engine: add it with `--commands all,generator`. They are sent through `rvc2mqtt.py`, which needs
 `--transmit commands`. Only devices in the coach file can be controlled. `--log-commands` reports what would
-be sent for the other types. The generator cannot be controlled yet.
+be sent for the other types.
 
 Some coaches only have a few fixed temperatures for the floor heat. You can still choose any temperature
 between them: the program then switches the coach between the two steps around it. Only one program may do

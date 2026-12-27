@@ -317,6 +317,11 @@ climate:
   - {name: AquaHot, device: Rear Zone, topic: CLIMATE/6, thermostat: 6, heat_load: 133,
      temperature: THERMISTOR_TEMP/Rear, command: "CLIMATE/{what}/6", id: rearahclimate}
 
+# The loads that act as the start and stop buttons of the generator. Holding stop
+# while it is stopped primes it. Times are in seconds.
+# 2018+: start 83, stop 84. 2015 to 2017: start 103, stop 104. 2014: 14 and 18
+generator: {command: GENERATOR, start: 83, stop: 84, prime_time: 5, start_time: 30, stop_time: 30}
+
 transfer_switch:
   topic: ATS_STATUS/SOURCE
   dgn: ATS_AC_STATUS_1
