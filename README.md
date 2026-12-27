@@ -3,7 +3,7 @@ RV-C Monitor - Python Edition
 
 Enables two-way communication between an RV's CAN-Bus network and an MQTT message broker:
 
-- Monitor and decode [RV-C CAN-Bus protocol](http://www.rv-c.com/?q=node/75), and
+- Monitor and decode [RV-C CAN-Bus protocol](https://www.rvia.org/rv-c), and
 publish to MQTT as JSON data.
 - Receive RV-C commands over MQTT from other applications and send them to the CAN-Bus.
 
