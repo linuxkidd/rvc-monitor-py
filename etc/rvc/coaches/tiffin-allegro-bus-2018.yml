@@ -529,7 +529,7 @@ entities:
   - list:
       - {component: binary_sensor, id: digital-input-1, name: Diesel AquaHot Operational, device: AquaHot,
          unique_id: coachproxy-input-Diesel-AquaHot-Operational-1, topic: DIGITAL_INPUT_STATUS/1, field: position,
-         extra: {payload_on: "1", payload_off: "0", device_class: heat}}
+         extra: {payload_on: "1", payload_off: "0", device_class: heat, entity_category: diagnostic}}
       - {component: sensor, id: aquahotwatertemp, name: Water Temperature, device: AquaHot,
          icon: "mdi:coolant-temperature", topic: WATERHEATER_STATUS/1, base: RVC, kind: temperature,
          field: water temperature F}
@@ -540,7 +540,8 @@ entities:
       - {component: binary_sensor, id: aquahotburnerfailure, name: Burner Failure to Ignite, device: AquaHot,
          icon: "mdi:fire-alert", topic: WATERHEATER_STATUS/1, base: RVC,
          extra:
-           {value_template: "{% if (value_json['failure to ignite status'] | float) > 0 %}ON{% else %}OFF{% endif %}"}}
+           {entity_category: diagnostic,
+            value_template: "{% if (value_json['failure to ignite status'] | float) > 0 %}ON{% else %}OFF{% endif %}"}}
       - {component: binary_sensor, id: aquahotelectricelement, name: Electric Element, device: AquaHot,
          icon: "mdi:heat-wave", topic: WATERHEATER_STATUS_2/1, base: RVC,
          extra:
@@ -549,10 +550,11 @@ entities:
       - {component: binary_sensor, id: aquahotthermostatdemand, name: Thermostat Demand, device: AquaHot,
          icon: "mdi:heat-wave", topic: WATERHEATER_STATUS/1, base: RVC,
          extra:
-           {value_template: "{% if (value_json['thermostat status'] | float) > 0 %}ON{% else %}OFF{% endif %}"}}
+           {entity_category: diagnostic,
+            value_template: "{% if (value_json['thermostat status'] | float) > 0 %}ON{% else %}OFF{% endif %}"}}
       - {component: binary_sensor, id: aquahotcircpump, name: Circulation Pump 1, device: AquaHot,
          icon: "mdi:pump", topic: CIRCULATION_PUMP_STATUS/1, base: RVC,
-         extra: {value_template: "{{ value_json['output status definition'] | upper }}"}}
+         extra: {entity_category: diagnostic, value_template: "{{ value_json['output status definition'] | upper }}"}}
       - {component: sensor, id: aquahotmode, name: Mode, device: AquaHot,
          icon: "mdi:list-status", topic: WATERHEATER_STATUS/1, base: RVC,
          field: operating modes definition}
