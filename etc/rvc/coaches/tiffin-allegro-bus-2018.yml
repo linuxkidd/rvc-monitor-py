@@ -158,7 +158,9 @@ loads:
   topic: DC_DIMMER_STATUS_3/{instance}
   ignore: [143]
 
-# Loads that are a light, a switch or a fan in Home Assistant
+# Loads that are a light, a switch or a fan in Home Assistant. Only these, and
+# the devices below, can be controlled.
+# ac_load: an AC load that is switched together with this one
 lights:
   1: {name: Main Ceiling, device: Main, dimmable: true, unique_id: coachproxy-light-Main-Ceiling-1}
   2: {name: Cockpit Entry, device: Cockpit, dimmable: true, unique_id: coachproxy-light-Cockpit-Entry-2}
@@ -209,7 +211,7 @@ lights:
 
 switches:
   125: {name: Water Pump Switch, icon: "mdi:water-pump", unique_id: coachproxy-switch-Water-Pump-125}
-  129: {name: Electric AquaHot Switch, device: AquaHot, icon: "mdi:heating-coil",
+  129: {name: Electric AquaHot Switch, ac_load: 210, device: AquaHot, icon: "mdi:heating-coil",
         unique_id: coachproxy-switch-Electric-AquaHot-129}
   130: {name: Diesel AquaHot Switch, device: AquaHot, icon: "mdi:fire",
         unique_id: coachproxy-switch-Diesel-AquaHot-130}
@@ -221,10 +223,11 @@ fans:
   29: {name: Vent Fan, device: Mid Bath, unique_id: coachproxy-fan-Mid-Bath-29}
   32: {name: Vent Fan, device: Rear Bath, unique_id: coachproxy-fan-Rear-Bath-32}
 
+# instances: the locks to operate one after the other, when not the number itself
 locks:
   0: {name: All Lock, device: Exterior, unique_id: coachproxy-locks-All-0}
   1: {name: Door Lock, device: Exterior, unique_id: coachproxy-locks-Door-1}
-  6: {name: Cargo Lock, device: Exterior, unique_id: coachproxy-locks-Cargo-6}
+  6: {name: Cargo Lock, instances: [2, 3], device: Exterior, unique_id: coachproxy-locks-Cargo-6}
 
 # One load for each speed
 speed_fans:
@@ -291,6 +294,7 @@ panels:
 # published is then the temperature the user asked for, and not the step the
 # coach is on at the moment.
 # temperature: the topic with the room temperature, when it is not in this one.
+# link: other thermostats that get the same temperature
 # range: lowest and highest temperature to choose, when there are no steps
 climate:
   - {name: Floor, device: Front Zone, topic: CLIMATE/0, thermostat: 0, ambient: 0, heat_load: 37,
@@ -298,11 +302,11 @@ climate:
   - {name: Floor, device: Rear Zone, topic: CLIMATE/1, thermostat: 1, ambient: 1, heat_load: 38,
      deadband: 0.3, steps: [68, 77, 86, 95, 104], command: "FLOOR/{what}/1", id: rearfloorclimate}
   - {name: HeatPump, device: Front Zone, topic: CLIMATE/2, thermostat: 2, air_conditioner: 1,
-     temperature: THERMISTOR_TEMP/Front, command: "CLIMATE/{what}/2", id: frontclimate}
+     temperature: THERMISTOR_TEMP/Front, command: "CLIMATE/{what}/2", link: [5], id: frontclimate}
   - {name: HeatPump, device: Mid Zone, topic: CLIMATE/3, thermostat: 3, air_conditioner: 2,
      temperature: THERMISTOR_TEMP/Mid, command: "CLIMATE/{what}/3", id: midclimate}
   - {name: HeatPump, device: Rear Zone, topic: CLIMATE/4, thermostat: 4, air_conditioner: 3,
-     temperature: THERMISTOR_TEMP/Rear, command: "CLIMATE/{what}/4", id: rearclimate}
+     temperature: THERMISTOR_TEMP/Rear, command: "CLIMATE/{what}/4", link: [6], id: rearclimate}
   - {name: AquaHot, device: Front Zone, topic: CLIMATE/5, thermostat: 5, heat_load: 132,
      temperature: THERMISTOR_TEMP/Front, command: "CLIMATE/{what}/5", id: frontahclimate}
   - {name: AquaHot, device: Rear Zone, topic: CLIMATE/6, thermostat: 6, heat_load: 133,

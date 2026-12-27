@@ -534,6 +534,166 @@ def test_dead_bus_at_the_start_is_offline(coach):
     assert coach.take() == [("CP/BRIDGE/STATUS", "offline")]
 
 
+# Commands
+
+class Bus:
+    """Collects what the commander sends, decoded with the RV-C spec."""
+
+    def __init__(self, coach, spec):
+        self.coach, self.decoder, self.raw = coach, rvc2mqtt.Decoder(spec), []
+        self.commander = rvc2ha.Commander(coach.config, lambda *sent: self.raw.append(sent))
+
+    def do(self, topic, payload):
+        return self.commander.handle("CPCOMMAND/" + topic, payload, self.coach.now)
+
+    def take(self, *fields):
+        sent = [self.decoder.decode(dgn, data) for _, dgn, data in self.raw]
+        self.raw.clear()
+        return [tuple(message.get(field) for field in fields) for message in sent]
+
+
+@pytest.fixture
+def bus(coach, spec):
+    return Bus(coach, spec)
+
+
+LOAD = ("instance", "desired level", "command definition", "delay/duration")
+
+
+@pytest.mark.parametrize("payload, data", [
+    ("OFF", ["01FFC806FF00FFFF"]), ("0", ["01FFC806FF00FFFF"]), ("100", ["01FFC802FF00FFFF"]),
+    ("TOGGLE", ["01FFC805FF00FFFF"]),
+    ("37", ["01FF4A00FF00FFFF", "01FF00150000FFFF", "01FF00040000FFFF"])])
+def test_light_commands(bus, payload, data):
+    """The bytes that the Perl scripts of CoachProxy send."""
+    assert bus.do("DC_DIMMER_COMMAND_2/1/dim", payload) and bus.do("DC_DIMMER_COMMAND_2/1", payload)
+    assert [(d, b.hex().upper()) for _, d, b in bus.raw] == [("1FEDB", x) for x in data] * 2
+
+
+def test_switch_with_ac_load(bus):
+    for payload, level in (("100", 100), ("ON", 100), ("0", 0)):
+        assert bus.do("DC_DIMMER_COMMAND_2/129", payload)
+        assert (210, level) in bus.take("instance", "desired level")
+    assert bus.do("DC_DIMMER_COMMAND_2/129", "TOGGLE")
+    assert len(bus.raw) == 1        # the new state is not known
+
+
+def test_cover_never_has_both_loads_on(bus):
+    assert bus.do("DC_DIMMER_PAIR", "26 --reverse 27 --duration 10")
+    first, second = bus.take(*LOAD)
+    assert first[:2] == (27, 0) and "off" in first[2]
+    assert second[:2] == (26, 100) and second[3] == 10
+    assert bus.do("DC_DIMMER_PAIR", "stop 26 27")
+    assert [m[:2] for m in bus.take(*LOAD)] == [(26, 0), (27, 0)]
+
+
+def test_lift(bus):
+    assert bus.do("LIFT/0", "u") and bus.do("LIFT/0", "d") and bus.do("LIFT/0", "s")
+    assert [m[:2] for m in bus.take(*LOAD)] == [(44, 0), (43, 100), (43, 0), (44, 100), (43, 0), (44, 0)]
+
+
+def test_repeating_a_command_does_not_toggle(bus):
+    for topic, payload in (("LIFT/0", "u"), ("CEILINGFAN", "1"), ("PASSFAN", "ON")):
+        assert bus.do(topic, payload)
+    assert not any(data[3] == rvc2ha.Commander.TOGGLE for _, _, data in bus.raw)
+
+
+def test_fan_speeds(bus):
+    assert bus.do("PASSFAN", "2") and bus.do("PASSFAN", "OFF")
+    assert [m[:2] for m in bus.take(*LOAD)] == [(90, 0), (89, 100), (90, 0), (89, 0)]
+
+
+def test_locks_one_after_the_other(bus):
+    assert bus.do("LOCK/6", "LOCK")
+    assert [d[:2].hex() for _, _, d in bus.raw] == ["0201"]
+    bus.commander.poll(bus.coach.now + 1)
+    assert len(bus.raw) == 1
+    bus.commander.poll(bus.coach.now + 2)
+    assert [d[:2].hex() for _, _, d in bus.raw] == ["0201", "0301"]
+
+
+def test_unlock_cancels_the_rest_of_lock(bus):
+    assert bus.do("LOCK/6", "LOCK") and bus.do("LOCK/6", "UNLOCK")
+    bus.commander.poll(bus.coach.now + 60)
+    assert [d[:2].hex() for _, _, d in bus.raw] == ["0201", "0200", "0300"]
+
+
+def test_shade_command(bus):
+    assert bus.do("WINDOW_SHADE/3", "3 133") and bus.do("WINDOW_SHADE/3", "3 4")
+    assert [d.hex().upper() for _, _, d in bus.raw] == ["03FFC8851E00FFFF", "03FF00040000FFFF"]
+
+
+def test_panel_command(bus):
+    assert bus.do("PANEL/144", "50")
+    assert [(d, b.hex().upper()) for _, d, b in bus.raw] == [("1FED9", "FF9064FFFFFF00FF")]
+
+
+@pytest.mark.parametrize("zone, instances", [(2, [2, 5]), (3, [3]), (4, [4, 6]), (6, [6])])
+def test_temperature_goes_to_the_linked_zone(bus, zone, instances):
+    assert bus.do("CLIMATE/SET/{}".format(zone), "70")
+    sent = bus.take("instance", "setpoint temp heat F", "setpoint temp cool F")
+    assert [m[0] for m in sent] == instances
+    # The thermostat shows whole degrees, rounded down
+    assert all(int(m[1]) == int(m[2]) == 70 for m in sent)
+
+
+def test_climate_mode_and_fan(bus):
+    assert bus.do("CLIMATE/MODE/2", "cool") and bus.do("CLIMATE/FAN/2", "low")
+    assert bus.take("operating mode definition")[0] == ("cool",)
+    assert not bus.do("CLIMATE/MODE/5", "cool") and not bus.do("CLIMATE/FAN/5", "low")
+    assert bus.do("FLOOR/MODE/0", "heat")
+    assert [d.hex().upper() for _, _, d in bus.raw] == ["00F2FFFFFFFFFF00"]
+
+
+@pytest.mark.parametrize("topic, payload", [
+    ("DC_DIMMER_COMMAND_2/0", "OFF"), ("DC_DIMMER_COMMAND_2/255", "OFF"), ("DC_DIMMER_COMMAND_2/", "OFF"),
+    ("DC_DIMMER_COMMAND_2/26", "100"),              # belongs to a vent, which must not run both ways
+    ("DC_DIMMER_COMMAND_2/84", "100"),              # starts the generator
+    ("DC_DIMMER_COMMAND_2/1", "101"), ("DC_DIMMER_COMMAND_2/1", "-1"), ("DC_DIMMER_COMMAND_2/1", "nan"),
+    ("DC_DIMMER_COMMAND_2/1", ""), ("DC_DIMMER_COMMAND_2/1", "50; reboot"), ("DC_DIMMER_COMMAND_2/1/x", "ON"),
+    ("DC_DIMMER_COMMAND_2/\u0661", "ON"),
+    ("DC_DIMMER_PAIR", "26 --reverse 30 --duration 10"), ("DC_DIMMER_PAIR", "0 --reverse 0"),
+    ("DC_DIMMER_PAIR", "stop 26 27; reboot"), ("DC_DIMMER_PAIR", "stop 1 2"),
+    ("LIFT/2", "u"), ("LIFT/0", "$(reboot)"), ("LOCK/3", "LOCK"), ("LOCK/1", "lock"),
+    ("WINDOW_SHADE/3", "4 133"), ("WINDOW_SHADE/3", "3 34"), ("WINDOW_SHADE/99", "99 133"),
+    ("PANEL/1", "50"), ("CEILINGFAN", "3"), ("CLIMATE/SET/2", "120"), ("CLIMATE/SET/0", "70"),
+    ("CLIMATE/{what}/2", "70"), ("FLOOR/SET/0", "73"), ("GENERATOR", "start"), ("OTHER", "1")])
+def test_refused_commands(bus, topic, payload):
+    assert not bus.do(topic, payload)
+    bus.commander.poll(bus.coach.now + 60)
+    assert bus.raw == []
+
+
+def test_rvc2mqtt_accepts_every_command(bus, spec):
+    for topic, payload in (("DC_DIMMER_COMMAND_2/129", "100"), ("DC_DIMMER_PAIR", "26 --reverse 27"),
+                           ("LOCK/1", "LOCK"), ("WINDOW_SHADE/3", "3 69"), ("PANEL/126", "100"),
+                           ("CLIMATE/SET/2", "70")):
+        assert bus.do(topic, payload)
+    allowed = rvc2mqtt.allowed_dgns(bus.decoder, "commands")
+    for _, dgn, data in bus.raw:
+        sent = rvc2mqtt.parse_command(rvc2ha.transmit_topic("RVC", dgn), data.hex().encode(), bus.decoder, allowed)
+        assert sent == (6, int(dgn, 16), 0xFE, data) and len(data) == 8
+
+
+@pytest.mark.parametrize("load", [0, 255, 251])
+def test_all_loads_at_once_cannot_be_configured(load):
+    for change in (lambda c: c["lights"].update({load: {"name": "X"}}),
+                   lambda c: c["covers"][0].update(open=load)):
+        config = copy.deepcopy(rvc2ha.load_config(TIFFIN))
+        change(config)
+        with pytest.raises(rvc2ha.ConfigError, match="must be 1 to 250"):
+            rvc2ha.check_config(config)
+
+
+def test_command_options():
+    assert rvc2ha.parse_args([]).commands == set()
+    assert rvc2ha.parse_args(["--commands", "loads, locks"]).commands == {"loads", "locks"}
+    for wrong in (["--commands", "lights"], ["--commands", "loads", "--shadow", "TEST"],
+                  ["--commands", "all", "--dry-run"]):
+        with pytest.raises(SystemExit):
+            rvc2ha.parse_args(wrong)
+
+
 # Definition files
 
 @pytest.mark.parametrize("path", COACHES, ids=lambda p: p.stem)
@@ -601,7 +761,7 @@ def test_service(coach, capsys):
     topics = [t for t, _ in source.calls[0][1]]
     assert "RVC/DC_DIMMER_STATUS_3/#" in topics and "RVC/DM_1/#" not in topics
     target.on_connect(target, None, {}, 0)
-    commands = [("subscribe", "CPCOMMAND/FLOOR/SET/0"), ("subscribe", "CPCOMMAND/FLOOR/SET/1")]
+    commands = [("subscribe", "CPCOMMAND/#")]
     assert target.calls == commands + [("subscribe", "CP/#")]
     target.on_message(target, None, message("CP/DC_DIMMER_STATUS_3/2", b"40", retain=True))
     target.on_message(target, None, message("CP/DC_DIMMER_STATUS_3/3", b"40"))
@@ -617,5 +777,5 @@ def test_service(coach, capsys):
     target.on_connect(target, None, {}, 0)      # reconnected: publish again, do not restore
     drain(service, coach)
     coach.engine.poll(coach.now)
-    assert target.calls[3:] == commands
+    assert target.calls[2:] == commands
     assert dict(coach.take()) == {"CP/DC_DIMMER_STATUS_3/1": "100", "CP/DC_DIMMER_STATUS_3/2": "40"}

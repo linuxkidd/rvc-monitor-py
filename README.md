@@ -74,7 +74,7 @@ mosquitto_pub -t RVC/transmit/19FEDB99 -m 01FFC80100FF00FF
 ## Home Assistant
 
 `rvc2ha.py` turns the messages of `rvc2mqtt.py` into one topic per device for Home Assistant. It is a
-separate, optional service. For now it only publishes states; it does not handle commands.
+separate, optional service.
 
 A state is published when it changes. An unchanged state is repeated every 30 seconds, instead of each
 time the coach sends it, to keep the Home Assistant database small. Many loads are only reported by the
@@ -96,6 +96,12 @@ sensors by itself (MQTT discovery), and shows them as unavailable when the coach
 the result with `--print-discovery`. Never change a `unique_id` later: the entity would lose its history.
 An entity that you remove from the file stays in Home Assistant until you clear its retained message, with
 `mosquitto_pub -r -n -t homeassistant/.../config`.
+
+Commands from Home Assistant are only carried out for the types that you list with `--commands`, such as
+`--commands loads,covers`, or `--commands all`. They are sent through `rvc2mqtt.py`, which needs
+`--transmit commands`. Only devices in the coach file can be controlled. `--log-commands` reports what would
+be sent for the other types. The temperature of floors with fixed steps and the generator cannot be
+controlled yet.
 
 Contributions of definition files for other coaches are welcome.
 

@@ -4,7 +4,8 @@
 
 What to publish is described in a coach definition file (YAML). A state is
 published when it changes, and repeated at a slow interval otherwise.
-This program only reads the RV-C side. It never sends to the CAN bus.
+It also carries out the commands from Home Assistant, but only the types that
+are allowed with --commands. They are sent through rvc2mqtt.py.
 """
 
 import argparse
@@ -71,7 +72,7 @@ SECTIONS = {
     "speed_fans": ({"topic", "speeds"}, ENTITY),
     "covers": ({"topic", "open", "close"}, {"travel", "class", "command", "payloads"} | ENTITY),
     "climate": ({"topic", "thermostat"}, {"air_conditioner", "heat_load", "ambient", "steps", "command",
-                                             "temperature", "range"} | LIMITS | ENTITY),
+                                             "temperature", "range", "link"} | LIMITS | ENTITY),
 }
 SINGLE = {
     "loads": ({"dgn"}, {"topic", "ignore"}),
@@ -81,7 +82,7 @@ SINGLE = {
     "discovery": ({"node", "main_device"}, {"prefix", "unique_ids", "device", "device_ids", "availability"}),
 }
 # Sections with an entity for each number
-NUMBERED = {"lights": {"dimmable"}, "switches": set(), "fans": set(), "locks": set()}
+NUMBERED = {"lights": {"dimmable"}, "switches": {"ac_load"}, "fans": set(), "locks": {"instances"}}
 SETTINGS = {"version", "name", "base", "command_base", "refresh", "timeout"}
 VALUE_KEYS = {"field", "map", "default", "na", "scale", "divide_by", "round", "floor",
               "wrap_below", "wrap_add"}
@@ -173,9 +174,20 @@ def check_config(config):
         for load in loads:
             if not isinstance(load, int):
                 raise ConfigError("{}: load {!r} is not a number".format(section, load))
+            if not 1 <= load <= 250:    # 0 and 255 are all loads
+                raise ConfigError("{}: load {} must be 1 to 250".format(section, load))
             if load in used:
                 raise ConfigError("load {} is used by {} and {}".format(load, used[load], section))
             used[load] = section
+    switched = {}
+    for section in ("lights", "switches", "fans"):
+        for load in config.get(section, {}):
+            if not 1 <= load <= 250:
+                raise ConfigError("{}: load {} must be 1 to 250".format(section, load))
+            if load in used or load in switched:
+                raise ConfigError("load {} is used by {} and {}".format(
+                    load, used.get(load) or switched.get(load), section))
+            switched[load] = section
     if used and "loads" not in config:
         raise ConfigError("loads: missing, but needed by {}".format(sorted(set(used.values()))))
 
@@ -712,6 +724,205 @@ class Engine:
         self.publish(self.config["transfer_switch"]["topic"], source, now)
 
 
+# --- Commands --------------------------------------------------------------
+
+def transmit_topic(prefix, dgn):
+    """Where rvc2mqtt.py takes a message: priority 6, and any source address."""
+    return "{}/transmit/{:08X}".format(prefix, 6 << 26 | int(dgn, 16) << 8 | 0xFE)
+
+
+class Commander:
+    """Translate the commands of Home Assistant to RV-C messages.
+
+    Only devices in the coach file can be controlled. handle() returns False
+    when a command is not known or not valid.
+    """
+
+    # DC_DIMMER_COMMAND_2 commands
+    SET_LEVEL, ON_DURATION, ON, OFF, STOP, TOGGLE, MEMORY_OFF, RAMP = 0, 1, 2, 3, 4, 5, 6, 21
+    FOREVER = 255
+    TYPES = ("loads", "covers", "fans", "locks", "shades", "panels", "climate", "floors")
+    LOCK_GAP = 2        # seconds between locks, as they draw a lot of current
+
+    def __init__(self, config, send):
+        """send(type, dgn, data) is called for each message."""
+        self.config = config
+        self.send = send
+        self.base = config.get("command_base", "CPCOMMAND") + "/"
+        self.waiting = []       # (time, type, key, dgn, data)
+        self.loads = {}
+        for section in ("lights", "switches", "fans"):
+            self.loads.update(config.get(section, {}))
+
+    def handle(self, topic, payload, now):
+        if not topic.startswith(self.base):
+            return False
+        name, _, rest = topic[len(self.base):].partition("/")
+        fans = {fan["topic"]: fan for fan in self.config.get("speed_fans", [])}
+        if topic[len(self.base):] in fans:
+            return self.speed_fan(fans[topic[len(self.base):]], payload)
+        action = {"DC_DIMMER_COMMAND_2": self.load, "DC_DIMMER_PAIR": self.pair, "LIFT": self.lift,
+                  "LOCK": self.lock, "WINDOW_SHADE": self.shade, "PANEL": self.panel,
+                  "CLIMATE": self.climate, "FLOOR": self.floor}.get(name)
+        return bool(action and action(rest, payload, now))
+
+    def poll(self, now):
+        due = [item for item in self.waiting if item[0] <= now]
+        self.waiting = [item for item in self.waiting if item[0] > now]
+        for _, kind, _, dgn, data in due:
+            self.send(kind, dgn, data)
+
+    @staticmethod
+    def level(payload):
+        """0 to 100, or None."""
+        value = number({"ON": 100, "OFF": 0}.get(payload, payload))
+        return round(value) if value is not None and 0 <= value <= 100 else None
+
+    @staticmethod
+    def index(text, allowed):
+        return int(text) if re.fullmatch("[0-9]{1,3}", text) and int(text) in allowed else None
+
+    def dimmer(self, kind, load, command, level=100, duration=FOREVER):
+        self.send(kind, "1FEDB", bytes([load, 0xFF, level * 2, command, duration, 0, 0xFF, 0xFF]))
+
+    def load(self, rest, payload, now):
+        load = self.index(rest[:-4] if rest.endswith("/dim") else rest, self.loads)
+        if load is None:
+            return False
+        if payload in ("TOGGLE", "255"):
+            self.dimmer("loads", load, self.TOGGLE)
+            return True
+        level = self.level(payload)
+        if level is None:
+            return False
+        if level == 0:
+            self.dimmer("loads", load, self.MEMORY_OFF)
+        elif payload == "100":
+            self.dimmer("loads", load, self.ON)
+        else:
+            self.dimmer("loads", load, self.SET_LEVEL, level)
+            # Makes the controller keep the level
+            self.dimmer("loads", load, self.RAMP, 0, 0)
+            self.dimmer("loads", load, self.STOP, 0, 0)
+        if "ac_load" in self.loads[load]:
+            self.send("loads", "1FFBE", bytes([
+                self.loads[load]["ac_load"], 0xFF, 200 if level else 0, 0x80, 0, 0, 0, 0]))
+        return True
+
+    def run(self, kind, on, off, command, duration):
+        """Switch on one of several loads that must never be on together."""
+        for load in off:
+            self.dimmer(kind, load, self.OFF, 0, 0)
+        if on is not None:
+            self.dimmer(kind, on, command, 100, duration)
+        return True
+
+    def cover(self, item, action):
+        if action == "stop":
+            return self.run("covers", None, [item["open"], item["close"]], None, None)
+        on, off = (item["open"], item["close"]) if action == "open" else (item["close"], item["open"])
+        return self.run("covers", on, [off], self.ON_DURATION, min(math.ceil(item.get("travel", 30)), 240))
+
+    def pair(self, rest, payload, now):
+        """The two loads of a cover, as text for the script that Node-RED used."""
+        match = re.fullmatch(r"(?:(stop) (\d+) (\d+)|(\d+) --reverse (\d+)(?: --duration \d+)?)", payload)
+        if rest or not match:
+            return False
+        first, second = (int(n) for n in (match.group(2, 3) if match.group(1) else match.group(4, 5)))
+        for item in self.config.get("covers", []):
+            if {first, second} == {item["open"], item["close"]}:
+                return self.cover(item, "stop" if match.group(1) else
+                                  "open" if first == item["open"] else "close")
+        return False
+
+    def lift(self, rest, payload, now):
+        for item in self.config.get("covers", []):
+            if item.get("command") == "LIFT/" + rest and payload in item["payloads"]:
+                return self.cover(item, ("open", "close", "stop")[item["payloads"].index(payload)])
+        return False
+
+    def speed_fan(self, fan, payload):
+        speeds = fan["speeds"]
+        speed = {"ON": min(speeds.values()), "OFF": 0}.get(payload, number(payload))
+        if speed != 0 and speed not in speeds.values():
+            return False
+        on = next((load for load, value in speeds.items() if value == speed), None)
+        return self.run("fans", on, [load for load in speeds if load != on], self.ON, self.FOREVER)
+
+    def lock(self, rest, payload, now):
+        lock = self.index(rest, self.config.get("locks", {}))
+        if lock is None or payload not in ("LOCK", "UNLOCK"):
+            return False
+        # A later command replaces what is left of an earlier one
+        self.waiting = [item for item in self.waiting if item[1] != "locks"]
+        for place, instance in enumerate(self.config["locks"][lock].get("instances", [lock])):
+            data = bytes([instance, payload == "LOCK"]) + b"\xff" * 6
+            self.waiting.append((now + place * self.LOCK_GAP, "locks", lock, "1FEE4", data))
+        self.poll(now)
+        return True
+
+    def shade(self, rest, payload, now):
+        shades = self.config.get("shades", {})
+        shade = self.index(rest, shades.get("instances", []))
+        words = payload.split(" ")
+        if shade is None or len(words) != 2 or words[0] != rest or words[1] not in ("133", "69", "4"):
+            return False
+        moving = words[1] != "4"
+        duration = min(math.ceil(shades.get("travel", 30)), 240) if moving else 0
+        self.send("shades", "1FEDF", bytes([
+            shade, 0xFF, 200 if moving else 0, int(words[1]), duration, 0, 0xFF, 0xFF]))
+        return True
+
+    def panel(self, rest, payload, now):
+        group, level = self.index(rest, self.config.get("panels", {}).get("groups", [])), self.level(payload)
+        if group is None or level is None:
+            return False
+        self.send("panels", "1FED9", bytes([0xFF, group, level * 2, 0xFF, 0xFF, 0xFF, 0, 0xFF]))
+        return True
+
+    def zone(self, prefix, rest):
+        """The zone that uses this command topic, and what to set."""
+        what = rest.split("/")[0]
+        for zone in self.config.get("climate", []):
+            if zone.get("command", "").format(what=what) == prefix + "/" + rest:
+                return what, zone
+        return what, None
+
+    def climate(self, rest, payload, now):
+        what, zone = self.zone("CLIMATE", rest)
+        if zone is None or "steps" in zone:
+            return False
+        if what == "SET":
+            low, high = zone.get("range", [50, 86])
+            wanted = number(payload)
+            if wanted is None or not low <= wanted <= high:
+                return False
+            # Half a degree more, so that the thermostat does not show one less
+            raw = int(((wanted + 0.5 - 32) * 5 / 9 + 273) / 0.03125 + 0.999)
+            data = b"\xff\xff" + raw.to_bytes(2, "little") * 2 + b"\xff"
+            instances = [zone["thermostat"]] + zone.get("link", [])
+        else:
+            choices = {"MODE": {"off": "C0FF", "heat": "C2FF"}, "FAN": {}}
+            if "air_conditioner" in zone:
+                choices["MODE"]["cool"] = "C1FF"
+                choices["FAN"] = {"auto": "CFFF", "low": "DF64", "high": "DFC8"}
+            if payload not in choices.get(what, {}):
+                return False
+            data, instances = bytes.fromhex(choices[what][payload]) + b"\xff" * 5, [zone["thermostat"]]
+        for instance in instances:
+            self.send("climate", "1FEF9", bytes([instance]) + data)
+        return True
+
+    def floor(self, rest, payload, now):
+        what, zone = self.zone("FLOOR", rest)
+        # The temperature needs a controller for the steps, which does not exist yet
+        if zone is None or what != "MODE" or payload not in ("heat", "off"):
+            return False
+        self.send("floors", "1FEF9", bytes([zone["thermostat"], 0xF2 if payload == "heat" else 0xF0])
+                  + b"\xff" * 5 + b"\x00")
+        return True
+
+
 # --- Home Assistant discovery ----------------------------------------------
 
 class Discovery:
@@ -926,7 +1137,8 @@ def host_port(text, default):
 class Service:
     RESTORE_SECONDS = 5
 
-    def __init__(self, engine, source, target, topic="RVC", clock=time.monotonic, discovery=None):
+    def __init__(self, engine, source, target, topic="RVC", clock=time.monotonic, discovery=None,
+                 commander=None):
         self.engine = engine
         self.source = source
         self.topic = topic
@@ -937,6 +1149,8 @@ class Service:
         source.on_message = self.on_message
         self.target = target
         self.discovery = discovery
+        self.commander = commander
+        self.command_base = engine.config.get("command_base", "CPCOMMAND") + "/"
         self.announce = False       # True: describe the devices again
         self.online = None          # what was last published. None: nothing yet
         self.started = clock()
@@ -959,8 +1173,7 @@ class Service:
             log("Home Assistant broker refused the connection: {}".format(reason))
             return
         log("Connected to the Home Assistant broker")
-        for topic in self.engine.commands:
-            client.subscribe(topic)
+        client.subscribe(self.command_base + "#")
         self.announce = True
         if self.restored:
             self.put((None, None))
@@ -971,7 +1184,7 @@ class Service:
 
     def on_target_message(self, client, userdata, msg):
         # Earlier states are retained. A retained command would be an old one
-        if msg.retain != (msg.topic in self.engine.commands):
+        if msg.retain != msg.topic.startswith(self.command_base):
             self.put((None, (msg.topic, msg.payload.decode("utf-8", "replace"))))
 
     def on_message(self, client, userdata, msg):
@@ -989,8 +1202,10 @@ class Service:
         if topic is None:
             if payload is None:
                 self.engine.publisher.resend()
-            elif payload[0] in self.engine.commands:
+            elif payload[0].startswith(self.command_base):
                 self.engine.command(*payload, now)
+                if self.commander is not None and not self.commander.handle(*payload, now):
+                    log("Not carried out: {} {!r}".format(*payload))
             else:
                 self.engine.restore(*payload, now)
             return
@@ -1027,6 +1242,8 @@ class Service:
                 pass
             if self.clock() >= next_poll:
                 self.engine.poll(self.clock())
+                if self.commander is not None:
+                    self.commander.poll(self.clock())
                 self.publish_discovery(self.clock())
                 if self.restore_until is not None and self.clock() >= self.restore_until:
                     self.restore_until = None
@@ -1050,11 +1267,24 @@ def parse_args(argv=None):
     parser.add_argument("--ha-cafile", help="CA certificate file. Turns on TLS")
     parser.add_argument("--shadow", metavar="PREFIX",
                         help="For comparing: put PREFIX/ before every topic, and do not retain")
+    parser.add_argument("--commands", default="", metavar="TYPES",
+                        help="Carry out these types of commands: 'all', or a comma separated list of "
+                        + ", ".join(Commander.TYPES) + ". Default: none")
+    parser.add_argument("--log-commands", action="store_true",
+                        help="Report what would be sent for all other commands")
     parser.add_argument("--dry-run", action="store_true", help="Print instead of publishing")
     parser.add_argument("--print-discovery", action="store_true",
                         help="Print what Home Assistant would be told about the devices and exit")
     parser.add_argument("--check", action="store_true", help="Check the definition file and exit")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    args.commands = {word.strip() for word in args.commands.split(",") if word.strip()}
+    if args.commands == {"all"}:
+        args.commands = set(Commander.TYPES)
+    if args.commands - set(Commander.TYPES):
+        parser.error("--commands: unknown " + ", ".join(sorted(args.commands - set(Commander.TYPES))))
+    if args.commands and (args.shadow or args.dry_run):
+        parser.error("--commands cannot be used with --shadow or --dry-run")
+    return args
 
 
 def main(argv=None):
@@ -1090,7 +1320,20 @@ def main(argv=None):
 
     publisher = Publisher(send, config.get("refresh", 30), config.get("timeout", 60))
     source = create_client(args.rvc_username, os.environ.get("RVC2HA_RVC_PASSWORD"), args.rvc_cafile)
-    service = Service(Engine(config, publisher), source, target, args.topic, discovery=discovery)
+
+    def command(kind, dgn, data):
+        # rvc2mqtt.py puts in its own source address, and keeps the messages apart
+        topic, payload = transmit_topic(args.topic, dgn), data.hex().upper()
+        if kind in args.commands:
+            source.publish(topic, payload)
+        elif args.log_commands:
+            log("Would send for {}: {} {}".format(kind, dgn, payload))
+            if args.shadow and target is not None:
+                target.publish(prefixed(topic), payload)
+
+    commander = Commander(config, command) if args.commands or args.log_commands else None
+    service = Service(Engine(config, publisher), source, target, args.topic, discovery=discovery,
+                      commander=commander)
     if target is not None and discovery is not None:
         # The broker sends this when the program or its connection dies
         target.will_set(prefixed(discovery.status_topic()), "offline", retain=not args.shadow)
