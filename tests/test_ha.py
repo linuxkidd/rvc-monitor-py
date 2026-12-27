@@ -197,15 +197,36 @@ def test_speed_fan(coach):
     assert [p for t, p in coach.take() if t == "CP/CEILINGFAN"] == ["1", "2", "0"]
 
 
-@pytest.mark.parametrize("topic, up, down", [
-    ("LIFT/0", 43, 44), ("LIFT/1", 41, 42), ("WINDOW_SHADE/1", 77, 78), ("WINDOW_SHADE/2", 79, 80),
-    ("AWNING/121", 121, 122)])
-def test_cover_ends_stopped(coach, topic, up, down):
-    """Its position is not known, so Home Assistant must keep offering both directions."""
+def states(coach):
+    """What was published, without the positions."""
+    return [(t, p) for t, p in coach.take() if not t.endswith("/POSITION")]
+
+
+def positions(coach, topic):
+    return [int(p) for t, p in coach.take() if t == "CP/" + topic + "/POSITION"]
+
+
+COVERS = [("LIFT/0", 43, 44), ("LIFT/1", 41, 42), ("WINDOW_SHADE/1", 77, 78), ("WINDOW_SHADE/2", 79, 80),
+          ("AWNING/121", 121, 122)]
+
+
+def run_cover(coach, up, down):
     for load, level in ((down, 0), (up, 100), (up, 100), (up, 0), (down, 100), (down, 0), (up, 0)):
         coach.load(load, level)
         coach.now += 30
-    assert coach.take() == [("CP/" + topic, s) for s in ("stopped", "opening", "stopped", "closing", "stopped")]
+
+
+@pytest.mark.parametrize("topic, up, down", COVERS)
+def test_cover_ends_open_or_closed(coach, topic, up, down):
+    run_cover(coach, up, down)
+    assert states(coach) == [("CP/" + topic, s) for s in ("opening", "open", "closing", "closed")]
+
+
+def test_cover_without_estimate_ends_stopped(coach):
+    for item, cover in coach.engine.covers:
+        cover.estimate = cover.shows_position = False
+    run_cover(coach, 43, 44)
+    assert coach.take() == [("CP/LIFT/0", s) for s in ("stopped", "opening", "stopped", "closing", "stopped")]
 
 
 def test_vent_lid_ends_open_or_closed(coach):
@@ -217,7 +238,7 @@ def test_vent_lid_ends_open_or_closed(coach):
     assert coach.take() == [("CP/VENT/1", s) for s in ("opening", "open", "closing", "closed")]
 
 
-def test_only_covers_without_a_known_state_always_offer_both_directions():
+def test_covers_that_always_offer_both_directions():
     covers = {topic.split("/")[-2]: entity for topic, entity in rvc2ha.Discovery(
         rvc2ha.load_config(TIFFIN)).entities().items() if topic.startswith("homeassistant/cover/")}
     assert len(covers) == 19
@@ -225,13 +246,18 @@ def test_only_covers_without_a_known_state_always_offer_both_directions():
         "vents-1", "vents-2", "vents-3"}
 
 
-@pytest.fixture
-def estimating(coach):
-    """A coach that estimates the position of the awning."""
-    for item, cover in coach.engine.covers:
-        if item["topic"] == "AWNING/121":
-            cover.estimate = True
-    return coach
+@pytest.mark.parametrize("settings, both", [
+    ({}, True), ({"estimate": True}, False), ({"estimate": True, "optimistic": True}, True),
+    ({"optimistic": False}, False)])
+def test_optimistic_setting(settings, both):
+    config = rvc2ha.load_config(TIFFIN)
+    for section in (config["shades"], config["covers"][3]):
+        section.pop("estimate"), section.pop("optimistic")
+        section.update(settings)
+    entities = rvc2ha.Discovery(config).entities()
+    for name in ("shade-3", "lifts-0"):
+        entity, = [e for t, e in entities.items() if t.split("/")[-2] == name]
+        assert (entity.get("optimistic") == "true") == both
 
 
 def awning(coach, *moves):
@@ -244,22 +270,22 @@ def awning(coach, *moves):
     return [p for t, p in coach.take() if t == "CP/AWNING/121"][-1]
 
 
-@pytest.mark.parametrize("moves, state", [
+@pytest.mark.parametrize("moves, state", [     # it needs 12 s
     ((-3,), "open"),                    # position not known before: may still be out
+    ((-12,), "closed"),
     ((-30,), "closed"),
-    ((-29.5,), "closed"),
-    ((-15, -15), "closed"),
-    ((30, -3), "open"),
-    ((-30, 7, -7), "closed"),
-    ((-30, 7, -3), "open"),
-    ((-30, 40, -30), "closed"),         # it cannot go out further than all the way
+    ((-11.5,), "closed"),
+    ((-6, -6), "closed"),
+    ((12, -3), "open"),
+    ((-12, 7, -7), "closed"),
+    ((-12, 7, -3), "open"),
+    ((-12, 30, -12), "closed"),         # it cannot go out further than all the way
 ])
-def test_cover_stopped_halfway_is_not_closed(estimating, moves, state):
-    assert awning(estimating, *moves) == state
+def test_cover_stopped_halfway_is_not_closed(coach, moves, state):
+    assert awning(coach, *moves) == state
 
 
-def test_cover_that_reverses_without_stopping(estimating):
-    coach = estimating
+def test_cover_that_reverses_without_stopping(coach):
     awning(coach, -30)
     coach.load(121, 100)
     coach.now += 10
@@ -267,33 +293,32 @@ def test_cover_that_reverses_without_stopping(estimating):
     coach.load(122, 100)
     coach.now += 4
     coach.load(122, 0)
-    assert coach.take()[-1] == ("CP/AWNING/121", "open")
+    assert coach.take()[-2:] == [("CP/AWNING/121", "open"), ("CP/AWNING/121/POSITION", "50")]
 
 
-def test_restored_closed_cover(estimating):
-    coach = estimating
+def test_restored_closed_cover(coach):
     coach.engine.restore("CP/AWNING/121", "closed", coach.now)
     assert awning(coach, 5, -5) == "closed"
 
 
 def test_shade_stopped_by_command(coach):
     coach.can("1FEDF", "03FFC8451E00FFFF")
-    coach.wait(5)
+    coach.now += 5
     coach.can("1FEDF", "03FF00040000FFFF")
-    assert coach.take() == [("CP/WINDOW_SHADE/3", "closing"), ("CP/WINDOW_SHADE/3", "stopped")]
+    assert states(coach) == [("CP/WINDOW_SHADE/3", "closing"), ("CP/WINDOW_SHADE/3", "open")]
 
 
 def test_shade_moves_for_the_duration_of_the_command(coach):
     idle = "03FF0000FF220FFF"
     coach.can("1FEDE", idle)
-    assert coach.take() == [("CP/WINDOW_SHADE/3", "stopped")]
-    coach.can("1FEDF", "03FFC8450A00FFFF")      # close for 10 s
+    assert coach.take() == []                   # not known before it moves
+    coach.can("1FEDF", "03FFC8451E00FFFF")      # close for 30 s
     coach.can("1FEDE", idle)                    # sent before the motor starts
-    assert coach.take() == [("CP/WINDOW_SHADE/3", "closing")]
-    coach.wait(9)
-    assert coach.take() == []
-    coach.wait(2)
-    assert coach.take() == [("CP/WINDOW_SHADE/3", "stopped")]
+    assert states(coach) == [("CP/WINDOW_SHADE/3", "closing")]
+    coach.wait(28)
+    assert "closed" not in dict(states(coach)).values()
+    coach.wait(3)
+    assert states(coach)[-1] == ("CP/WINDOW_SHADE/3", "closed")
 
 
 def test_shade_follows_the_motor(coach):
@@ -303,7 +328,138 @@ def test_shade_follows_the_motor(coach):
             "reverse status definition": "inactive"}, coach.now)
     status("active", "active")
     status("inactive", "inactive")
-    assert coach.take() == [("CP/WINDOW_SHADE/4", "opening"), ("CP/WINDOW_SHADE/4", "stopped")]
+    assert states(coach) == [("CP/WINDOW_SHADE/4", "opening"), ("CP/WINDOW_SHADE/4", "open")]
+
+
+@pytest.mark.parametrize("seconds, state", [(30, "closed"), (29, "closed"), (12, "open")])
+def test_shade_stopped_at_the_wall_switch(coach, seconds, state):
+    """The motor stops without a command that rvc2ha could see."""
+    coach.can("1FEDF", "04FFC8451E00FFFF")
+    coach.can("1FEDE", "04FFC8441E45FFFF")
+    coach.now += seconds
+    coach.can("1FEDE", "04FF0000FF45FFFF")
+    assert states(coach)[-1] == ("CP/WINDOW_SHADE/4", state)
+
+
+@pytest.mark.parametrize("topic", ["CP/WINDOW_SHADE/4", "CP/WINDOW_SHADE/2", "CP/LIFT/1"])
+@pytest.mark.parametrize("before, after", [
+    ("closed", "closed"), ("open", "open"), ("stopped", "stopped"), ("closing", "open"), ("opening", "open")])
+def test_cover_state_after_a_restart(coach, topic, before, after):
+    coach.load(1, 0)                            # nothing is repeated without the coach
+    coach.engine.restore(topic, before, coach.now)
+    coach.wait(30)
+    assert dict(coach.take())[topic] == after
+
+
+def test_restored_closed_shade_keeps_its_position(coach):
+    coach.engine.restore("CP/WINDOW_SHADE/4", "closed", coach.now)
+    coach.can("1FEDF", "04FFC8851E00FFFF")
+    coach.wait(5)
+    coach.can("1FEDF", "04FF00040000FFFF")
+    coach.can("1FEDF", "04FFC8451E00FFFF")
+    coach.wait(5)
+    coach.can("1FEDF", "04FF00040000FFFF")
+    assert states(coach)[-1] == ("CP/WINDOW_SHADE/4", "closed")
+
+
+# How far a cover is open
+
+@pytest.mark.parametrize("load, topic, seconds, position", [
+    (43, "LIFT/0", 14, 50), (41, "LIFT/1", 14, 50), (121, "AWNING/121", 3, 25), (121, "AWNING/121", 30, 100)])
+def test_position_after_opening(coach, load, topic, seconds, position):
+    coach.engine.restore("CP/" + topic, "closed", coach.now)
+    coach.load(load, 100)
+    coach.now += seconds
+    coach.load(load, 0)
+    assert positions(coach, topic)[-1] == position
+
+
+def test_position_with_a_different_time_each_way(coach):
+    for load, seconds, position in ((42, 30, 0), (41, 30, 100), (42, 13, 50), (41, 7, 75), (42, 6.5, 50)):
+        coach.load(load, 100)
+        coach.now += seconds
+        coach.load(load, 0)
+        assert positions(coach, "LIFT/1")[-1] == position
+
+
+def test_position_while_moving_is_sent_about_every_ten_percent(coach):
+    coach.engine.restore("CP/LIFT/0", "closed", coach.now)
+    coach.load(43, 100)
+    coach.wait(27)
+    sent = positions(coach, "LIFT/0")
+    assert sent[0] == 0 and sent == sorted(sent) and 9 <= len(sent) <= 12
+    assert all(after - before <= 12 for before, after in zip(sent, sent[1:]))
+    coach.wait(3)
+    coach.take()
+    coach.load(43, 0)
+    assert coach.take() == [("CP/LIFT/0", "open"), ("CP/LIFT/0/POSITION", "100")]
+    coach.wait(29)
+    assert not positions(coach, "LIFT/0")
+    coach.wait(1)
+    assert positions(coach, "LIFT/0") == [100]          # repeated every 30 s
+
+
+def test_movement_repeats_the_position_that_home_assistant_guessed(coach):
+    """It shows an optimistic cover at the end as soon as a button is pressed."""
+    coach.engine.restore("CP/LIFT/0", "closed", coach.now)
+    coach.wait(6)
+    assert positions(coach, "LIFT/0") == [0]
+    coach.load(43, 100)
+    assert coach.take() == [("CP/LIFT/0", "opening"), ("CP/LIFT/0/POSITION", "0")]
+
+
+@pytest.mark.parametrize("topic", ["LIFT/0", "WINDOW_SHADE/4"])
+@pytest.mark.parametrize("position_first", [False, True])
+@pytest.mark.parametrize("state, before, after", [
+    ("open", 40, 40), ("closed", 0, 0), ("closing", 40, 100), ("opening", 40, 100), ("stopped", 40, None)])
+def test_position_after_a_restart(coach, topic, position_first, state, before, after):
+    messages = [("CP/" + topic, state), ("CP/" + topic + "/POSITION", str(before))]
+    for message in messages[::-1] if position_first else messages:
+        coach.engine.restore(*message, coach.now)
+    coach.wait(6)
+    assert positions(coach, topic) == ([] if after is None else [after])
+
+
+def test_late_position_does_not_disturb_a_movement(coach):
+    coach.load(44, 100)
+    coach.engine.restore("CP/LIFT/0/POSITION", "40", coach.now)
+    coach.now += 14
+    coach.load(44, 0)
+    assert positions(coach, "LIFT/0")[-1] == 50
+
+
+def test_stroke_does_not_change_how_long_the_motor_runs():
+    for item, seconds in (({}, 30), ({"travel": 12}, 12), ({"travel": 12, "run": 30}, 30),
+                          ({"travel": {"open": 28, "close": 26}}, 28)):
+        assert rvc2ha.run_time(item) == seconds
+    config = rvc2ha.load_config(TIFFIN)
+    assert [rvc2ha.run_time(c) for c in config["covers"]] == [10] * 3 + [30] * 5
+
+
+def test_shade_with_its_own_travel(spec):
+    config = rvc2ha.load_config(TIFFIN)
+    config["shades"]["instances"][4].update(travel=20, run=25)
+    rvc2ha.check_config(config)
+    coach = Coach(spec, config)
+    for shade, position in ((4, 50), (5, 67)):
+        coach.can("1FEDF", "{:02X}FFC8451E00FFFF".format(shade))
+        coach.now += 10
+        coach.can("1FEDF", "{:02X}FF00040000FFFF".format(shade))
+        assert positions(coach, "WINDOW_SHADE/{}".format(shade))[-1] == position
+
+
+def test_position_in_discovery():
+    entities = {t.split("/")[-2]: e for t, e in rvc2ha.Discovery(rvc2ha.load_config(TIFFIN)).entities().items()}
+    assert entities["lifts-0"]["position_topic"] == "CP/LIFT/0/POSITION"
+    assert entities["shade-3"]["position_topic"] == "CP/WINDOW_SHADE/3/POSITION"
+    assert "position_topic" not in entities["vents-1"]
+
+
+def test_unknown_shade_is_not_restored(coach):
+    coach.engine.restore("CP/WINDOW_SHADE/24", "closed", coach.now)
+    coach.engine.restore("CP/WINDOW_SHADE/x", "closed", coach.now)
+    coach.wait(30)
+    assert coach.take() == []
 
 
 def test_shade_ignores_lock_commands(coach):
@@ -350,7 +506,8 @@ def test_restored_states_are_repeated_and_fresh_ones_win(coach):
     coach.take()
     coach.wait(30)
     assert dict(coach.take()) == {"CP/DC_DIMMER_STATUS_3/1": "0", "CP/DC_DIMMER_STATUS_3/2": "40",
-                                  "CP/LOCK/6": "LOCKED", "CP/LIFT/0": "stopped"}
+                                  "CP/LOCK/6": "LOCKED", "CP/LIFT/0": "open",
+                                  "CP/LIFT/0/POSITION": "100"}
 
 
 def test_restored_fan_can_be_turned_off(coach):
@@ -472,7 +629,8 @@ def test_every_state_topic_is_published(coach):
             return "({})".format("|".join(str(v) for v in known.values())) if known else "[^/]+"
         patterns.append(rule.get("base", "CP") + "/" + rvc2ha.PLACEHOLDER.sub(words, rule["topic"]))
     patterns += ["CP/" + item["topic"] for key in ("covers", "climate", "speed_fans") for item in config[key]]
-    patterns += ["CP/WINDOW_SHADE/({})".format("|".join(map(str, config["shades"]["instances"]))),
+    patterns += ["CP/" + item["topic"] + "/POSITION" for item in config["covers"] if item.get("position")]
+    patterns += ["CP/WINDOW_SHADE/({})(/POSITION)?".format("|".join(map(str, config["shades"]["instances"]))),
                  "CP/PANEL/({})".format("|".join(map(str, config["panels"]["groups"]))),
                  "CP/" + config["transfer_switch"]["topic"]]
     plain = [n for n in range(256) if coach.engine.plain_load(n)]
@@ -1190,6 +1348,12 @@ def test_coach_file_matches_the_spec(path, spec):
     (lambda c: c["covers"][0].update(open="26"), "not a number"),
     (lambda c: c.pop("loads"), "loads: missing"),
     (lambda c: c["covers"][0].update(travel=0), "travel"),
+    (lambda c: c["covers"][0].update(travel={"open": 5}), "close"),
+    (lambda c: c["covers"][0].update(travel={"open": 5, "close": "x"}), "travel"),
+    (lambda c: c["covers"][0].update(run=9), "run"),
+    (lambda c: c["covers"][3].update(estimate=False), "position"),
+    (lambda c: c["shades"]["instances"][4].update(travel=-1), "travel"),
+    (lambda c: c["shades"]["instances"][4].update(speed=1), "speed"),
     (lambda c: c["climate"][0].pop("command"), "steps needs command"),
     (lambda c: c["climate"][0].pop("step_up"), "need each other"),
     (lambda c: c["climate"][0].update(step_up="1FED9 FF"), "8 bytes"),

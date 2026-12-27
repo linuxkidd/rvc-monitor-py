@@ -65,19 +65,21 @@ def encode(payload):
 LIMITS = {"min_interval", "deadband"}
 # What Home Assistant needs to know about a device. extra is added as it is
 ENTITY = {"id", "unique_id", "name", "device", "icon", "extra"}
+# How a cover moves, and how that is shown
+MOVES = {"travel", "run", "estimate", "position", "optimistic"}
 SECTIONS = {
     # section: (required keys, optional keys)
     "status": ({"dgn", "topic"}, {"base", "value", "fields", "pass", "when", "data_prefix",
                                   "instances", "names", "na_zero", "stale", "event"} | LIMITS),
     "speed_fans": ({"topic", "speeds"}, ENTITY),
-    "covers": ({"topic", "open", "close"}, {"travel", "estimate", "class", "command", "payloads"} | ENTITY),
+    "covers": ({"topic", "open", "close"}, MOVES | {"class", "command", "payloads"} | ENTITY),
     "climate": ({"topic", "thermostat"}, {"air_conditioner", "heat_load", "ambient", "steps", "command",
                                              "temperature", "range", "link", "step_up", "step_down"} | LIMITS | ENTITY),
     "auto_off": ({"load"}, {"input", "delay", "panel", "panel_level"}),
 }
 SINGLE = {
     "loads": ({"dgn"}, {"topic", "ignore"}),
-    "shades": ({"topic"}, {"instances", "travel", "estimate"}),
+    "shades": ({"topic"}, {"instances"} | MOVES),
     "panels": ({"topic", "groups"}, {"all"}),
     "transfer_switch": ({"topic", "dgn", "sources"}, set()),
     "generator": ({"command", "start", "stop"}, {"prime_time", "start_time", "stop_time"}),
@@ -104,6 +106,19 @@ def check_keys(where, item, required, optional):
         raise ConfigError("{}: missing {}".format(where, ", ".join(sorted(missing))))
     if unknown:
         raise ConfigError("{}: unknown {}".format(where, ", ".join(sorted(map(str, unknown)))))
+
+
+def shade_settings(shades, instance):
+    """What applies to all shades, and what is different for this one."""
+    instances = shades.get("instances")
+    own = instances.get(instance) if isinstance(instances, dict) else None
+    return dict({key: shades[key] for key in MOVES & shades.keys()}, **own or {})
+
+
+def run_time(item):
+    """How many seconds the motor of a cover has to run."""
+    travel = item.get("travel", 30)
+    return item.get("run", max(travel.values()) if isinstance(travel, dict) else travel)
 
 
 def check_config(config):
@@ -133,7 +148,7 @@ def check_config(config):
     for section, key in (("shades", "instances"), ("panels", "groups")):
         items = config.get(section, {}).get(key)
         for number_, item in items.items() if isinstance(items, dict) else []:
-            check_keys("{}[{}]".format(section, number_), item, set(), ENTITY)
+            check_keys("{}[{}]".format(section, number_), item, set(), ENTITY | (MOVES if section == "shades" else set()))
     for index, group in enumerate(config.get("entities", [])):
         where = "entities[{}]".format(index)
         check_keys(where, group, {"list"}, {"repeat"})
@@ -151,10 +166,22 @@ def check_config(config):
             if isinstance(source, dict):
                 check_keys(where, source, {"field"}, VALUE_KEYS)
 
-    for where, item in [(c["topic"], c) for c in config.get("covers", [])] + [
-            ("shades", config.get("shades", {}))]:
-        if "travel" in item and (number(item["travel"]) is None or item["travel"] <= 0):
+    shades = config.get("shades", {})
+    instances = shades.get("instances") or []
+    for where, item in [(c["topic"], c) for c in config.get("covers", [])] + [("shades", shades)] + [
+            ("shades[{}]".format(shade), shade_settings(shades, shade)) for shade in instances]:
+        travel = item.get("travel", {"open": 1, "close": 1})
+        if isinstance(travel, dict):
+            check_keys(where + ": travel", travel, {"open", "close"}, set())
+        else:
+            travel = {"open": travel, "close": travel}
+        if any((number(seconds) or 0) <= 0 for seconds in travel.values()):
             raise ConfigError("{}: travel must be a number above 0".format(where))
+        if "run" in item and (number(item["run"]) is None
+                              or not max(map(number, travel.values())) <= item["run"] <= 240):
+            raise ConfigError("{}: run must be at least travel, and at most 240".format(where))
+        if item.get("position") and not (item.get("estimate") and "travel" in item):
+            raise ConfigError("{}: position needs travel and estimate".format(where))
 
     for index, zone in enumerate(config.get("climate", [])):
         where = "climate[{}] ({})".format(index, zone["topic"])
@@ -272,12 +299,17 @@ class Publisher:
             state.seen = state.sent_at = now
             state.event = True
 
-    def offer(self, topic, payload, now, deadband=0, min_interval=0, stale=None, event=False):
+    def offer(self, topic, payload, now, deadband=0, min_interval=0, stale=None, event=False,
+              again=False):
+        """again: publish it also when it did not change."""
         state = self.topics.setdefault(topic, Topic())
         state.latest, state.seen = payload, now
         state.deadband, state.min_interval, state.stale = deadband, min_interval, stale
         state.event = event
-        self._change(topic, state, now)
+        if again:
+            self._send(topic, state, now)
+        else:
+            self._change(topic, state, now)
 
     def _change(self, topic, state, now):
         if state.sent_at is None or (
@@ -344,49 +376,81 @@ class Cover:
     "stopped". The user can see it, and can always move it either way.
 
     With `estimate`, it ends as "open" or "closed", judged by how long it ran.
-    `out` is how far the cover can be from closed, in seconds of travel. It is
-    only closed when it has run back all of that, so that one that was stopped
-    halfway is not shown as closed. Without a travel time, every closing
-    movement counts as complete.
-    Nothing is known, and so nothing is published, until it first moves.
+    `out` is how far the cover can be from closed, from 0 to 1. It is only
+    closed when it has run back all of that, so that one that was stopped
+    halfway is not shown as closed. Without a travel time, every movement
+    counts as complete.
+    Nothing is known, and so nothing is published, until it first moves. After
+    a restart, one that was "stopped" stays that until it moves. Then it is
+    taken to be fully open, and the first complete movement sets it right.
     """
 
-    def __init__(self, travel=None, estimate=False):
-        self.travel = travel
-        self.estimate = estimate
-        self.out = travel or 0
+    RESTORE_TIME = 5        # seconds; the state and the position arrive separately
+
+    def __init__(self, item):
+        travel = item.get("travel")
+        if travel is not None and not isinstance(travel, dict):
+            travel = {"open": travel, "close": travel}
+        self.travel = travel and {"opening": travel["open"], "closing": travel["close"]}
+        self.estimate = item.get("estimate", False)
+        self.shows_position = item.get("position", False)
+        self.out = 1
         self.state = None
         self.since = None           # when the current movement started
+        self.shown = None           # what was published last
+        self.restored = None        # the state before a restart, and when it was read
+        self.restored_out = None
 
-    def restore(self, state):
-        if not self.estimate:
+    def restore(self, state, now):
+        self.restored = (state, now)
+        if not self.estimate or state == "stopped":
             self.state = "stopped"
             return
         self.state = "closed" if state == "closed" else "open"
-        self.out = 0 if state == "closed" else self.travel or 0
+        self.out = 0 if state == "closed" else 1
+        self.restore_position()
+
+    def restore_position(self, percent=None):
+        if percent is not None:
+            self.restored_out = percent / 100
+        # The position is out of date when it was still moving
+        if self.restored and self.restored[0] == "open" and self.restored_out:
+            self.out = min(self.restored_out, 1)
+
+    def where(self, now):
+        """How far it is out now."""
+        if self.since is None or not self.travel:
+            return self.out
+        moved = (now - self.since) / self.travel[self.state]
+        return min(self.out + moved, 1) if self.state == "opening" else max(self.out - moved, 0)
+
+    def position(self, now):
+        """In percent, or None when it is not known or not wanted."""
+        if not self.shows_position or self.state in (None, "stopped"):
+            return None
+        return round(100 * self.where(now))
 
     def move(self, direction, now):
         if self.state != direction or self.since is None:
             self.stop(now)
-            self.state, self.since = direction, now
+            self.state, self.since, self.restored = direction, now, None
         return self.state
 
-    def stop(self, now, finished=False):
-        """End the movement. finished: it is known to have reached the end."""
+    def stop(self, now):
         if not self.estimate:
             self.state, self.since = "stopped", None
         if self.since is None:
             return self.state
-        ran, self.since = now - self.since, None
-        if self.state == "opening":
-            self.out = min(self.out + ran, self.travel or 0)
-            self.state = "open"
-        else:
-            self.out = 0 if finished or not self.travel else max(self.out - ran, 0)
-            # The status messages are not exactly on time
-            closed = self.out <= max(1, 0.05 * (self.travel or 0))
-            self.out = 0 if closed else self.out
-            self.state = "closed" if closed else "open"
+        opening = self.state == "opening"
+        # The status messages are not exactly on time
+        margin = max(1 / self.travel[self.state], 0.05) if self.travel else 1
+        self.out = self.where(now)
+        if opening and self.out >= 1 - margin:
+            self.out = 1
+        elif not opening and self.out <= margin:
+            self.out = 0
+        self.since = None
+        self.state = "open" if opening or self.out else "closed"
         return self.state
 
 
@@ -396,8 +460,8 @@ class Shade(Cover):
     COMMANDS = {129: "opening", 133: "opening", 65: "closing", 69: "closing"}
     STOP = 4
 
-    def __init__(self, travel=None, estimate=False):
-        super().__init__(travel, estimate)
+    def __init__(self, item):
+        super().__init__(item)
         self.running = False
         self.until = None
 
@@ -505,7 +569,7 @@ class Engine:
         for fan in config.get("speed_fans", []):
             for load in fan["speeds"]:
                 self.load_handlers[load] = (self.speed_fan, fan)
-        self.covers = [(item, Cover(item.get("travel"), item.get("estimate", False))) for item in config.get("covers", [])]
+        self.covers = [(item, Cover(item)) for item in config.get("covers", [])]
         for item, cover in self.covers:
             for load in (item["open"], item["close"]):
                 self.load_handlers[load] = (self.cover, (item, cover))
@@ -535,13 +599,16 @@ class Engine:
                     self.levels.setdefault(load, 100 if speed == number(payload) else 0)
                 self.publisher.restore(topic, number(payload), now)
                 return
-        for item, cover in self.covers:
-            if name == item["topic"]:
-                if cover.state is None and payload in (
-                        "open", "closed", "opening", "closing", "stopped"):
-                    cover.restore(payload)
-                    self.publisher.restore(topic, cover.state, now)
-                return
+        placed = name.endswith(self.POSITION)
+        cover = self.find_cover(name[:-len(self.POSITION)] if placed else name)
+        if cover is not None:
+            if placed and number(payload) is not None:
+                cover.restore_position(number(payload))
+            elif not placed and cover.state is None and payload in (
+                    "open", "closed", "opening", "closing", "stopped"):
+                cover.restore(payload, now)
+                self.publisher.restore(topic, cover.state, now)
+            return
         for zone in self.config.get("climate", []):
             if name == zone["topic"]:
                 try:
@@ -569,6 +636,16 @@ class Engine:
                 self.publisher.restore(topic, payload if number(payload) is None else number(payload), now)
                 return
 
+    def find_cover(self, topic):
+        for item, cover in self.covers:
+            if topic == item["topic"]:
+                return cover
+        head, _, tail = self.config.get("shades", {}).get("topic", "").partition("{instance}")
+        shade = topic[len(head):len(topic) - len(tail)]
+        if head and topic == head + shade + tail and shade.isdigit():
+            return self.shade({"instance": int(shade)})[1]
+        return None
+
     def command(self, topic, payload, now):
         """Take note of a command. It is carried out elsewhere."""
         if topic in self.commands:
@@ -583,7 +660,12 @@ class Engine:
         for instance, shade in self.shades.items():
             if shade.until is not None and now >= shade.until:
                 shade.until = None
-                self.publish_shade(instance, shade.stop(now, finished=True), now)
+                shade.stop(now)
+                self.publish_shade(instance, shade, now)
+        for item, cover in self.covers:
+            self.follow(item["topic"], cover, now)
+        for instance, shade in self.shades.items():
+            self.follow(self.config["shades"]["topic"].format(instance=instance), shade, now)
         if any(now - seen >= self.timeout for seen, _ in self.sources.values()):
             self.publish_source(now)
         self.publisher.poll(now)
@@ -659,12 +741,35 @@ class Engine:
     def cover(self, item_and_cover, now):
         item, cover = item_and_cover
         if self.levels.get(item["open"]):
-            state = cover.move("opening", now)
+            cover.move("opening", now)
         elif self.levels.get(item["close"]):
-            state = cover.move("closing", now)
+            cover.move("closing", now)
         else:
-            state = cover.stop(now)
-        self.publish(item["topic"], state, now, event=True)
+            cover.stop(now)
+        self.publish_cover(item["topic"], cover, now)
+
+    POSITION = "/POSITION"
+
+    def publish_cover(self, topic, cover, now):
+        """Publish the state, and the position at the start, at every 10 % and at the end.
+
+        A cover that is `optimistic` jumps to the end in Home Assistant when a
+        button is pressed. So these are sent then even if they did not change.
+        """
+        position = cover.position(now)
+        show = cover.state, position if cover.since is None or position is None else position // 10
+        again = position is not None and show != cover.shown
+        if position is not None and cover.since is not None and not again:
+            return
+        cover.shown = show
+        self.publish(topic, cover.state, now, event=True, again=again)
+        self.publish(topic + self.POSITION, position, now, event=True, again=again)
+
+    def follow(self, topic, cover, now):
+        if cover.shows_position and (cover.since is not None or (
+                cover.restored and now - cover.restored[1] >= cover.RESTORE_TIME)):
+            cover.restored = None
+            self.publish_cover(topic, cover, now)
 
     # Shades with their own controller
 
@@ -674,11 +779,10 @@ class Engine:
         if instance is None or (allowed is not None and instance not in allowed):
             return None, None
         return instance, self.shades.setdefault(
-            instance, Shade(self.config["shades"].get("travel"), self.config["shades"].get("estimate", False)))
+            instance, Shade(shade_settings(self.config["shades"], instance)))
 
-    def publish_shade(self, instance, state, now):
-        self.publish(self.config["shades"]["topic"].format(instance=instance), state, now,
-                     event=True)
+    def publish_shade(self, instance, shade, now):
+        self.publish_cover(self.config["shades"]["topic"].format(instance=instance), shade, now)
 
     def shade_command(self, message, now):
         instance, shade = self.shade(message)
@@ -688,10 +792,12 @@ class Engine:
         if command in Shade.COMMANDS:
             duration = number(message.get("duration"))
             shade.until = now + (duration if duration and duration < 251 else 30)
-            self.publish_shade(instance, shade.move(Shade.COMMANDS[command], now), now)
+            shade.move(Shade.COMMANDS[command], now)
+            self.publish_shade(instance, shade, now)
         elif command == Shade.STOP:
             shade.until = None
-            self.publish_shade(instance, shade.stop(now), now)
+            shade.stop(now)
+            self.publish_shade(instance, shade, now)
 
     def shade_status(self, message, now):
         instance, shade = self.shade(message)
@@ -701,12 +807,14 @@ class Engine:
                   for k in ("motor", "forward", "reverse")]
         if active[0] and (active[1] or active[2]):
             shade.running = True
-            self.publish_shade(instance, shade.move("opening" if active[1] else "closing", now), now)
+            shade.move("opening" if active[1] else "closing", now)
+            self.publish_shade(instance, shade, now)
             return
         if shade.running:
             shade.running, shade.until = False, None
         if shade.until is None:
-            self.publish_shade(instance, shade.stop(now, finished=True), now)
+            shade.stop(now)
+            self.publish_shade(instance, shade, now)
 
     # Switch panels
 
@@ -1145,7 +1253,7 @@ class Commander:
         if action == "stop":
             return self.run("covers", None, [item["open"], item["close"]], None, None)
         on, off = (item["open"], item["close"]) if action == "open" else (item["close"], item["open"])
-        return self.run("covers", on, [off], self.ON_DURATION, min(math.ceil(item.get("travel", 30)), 240))
+        return self.run("covers", on, [off], self.ON_DURATION, min(math.ceil(run_time(item)), 240))
 
     def pair(self, rest, payload, now):
         """The two loads of a cover, as text for the script that Node-RED used."""
@@ -1192,7 +1300,7 @@ class Commander:
         if shade is None or len(words) != 2 or words[0] != rest or words[1] not in ("133", "69", "4"):
             return False
         moving = words[1] != "4"
-        duration = min(math.ceil(shades.get("travel", 30)), 240) if moving else 0
+        duration = min(math.ceil(run_time(shade_settings(shades, shade))), 240) if moving else 0
         self.send("shades", "1FEDF", bytes([
             shade, 0xFF, 200 if moving else 0, int(words[1]), duration, 0, 0xFF, 0xFF]))
         return True
@@ -1308,9 +1416,8 @@ class Discovery:
             self.add("cover", item, "shade-{}".format(shade), dict(
                 self.cover_commands("WINDOW_SHADE/{}".format(shade),
                                     ["{} {}".format(shade, code) for code in (133, 69, 4)]),
-                state_topic=self.state(shades["topic"].format(instance=shade)),
                 device_class="shutter",
-                **({} if shades.get("estimate") else {"optimistic": self.BOTH_WAYS})))
+                **self.cover_state(shades["topic"].format(instance=shade), shade_settings(shades, shade))))
         for item in self.config.get("speed_fans", []):
             if "name" in item:
                 self.speed_fan(item)
@@ -1384,9 +1491,15 @@ class Discovery:
             entity.update(payload_on=100, payload_off=0)
         self.add("light", item, default_id, entity)
 
-    # Without this, Home Assistant takes "stopped" after "closing" for closed,
-    # and disables the close button
-    BOTH_WAYS = "true"
+    def cover_state(self, topic, item):
+        entity = {"state_topic": self.state(topic)}
+        if item.get("position"):
+            entity["position_topic"] = self.state(topic + Engine.POSITION)
+        # Home Assistant disables the button for the end where it takes a cover to
+        # be, also when that is only an estimate, or "stopped" after "closing"
+        if item.get("optimistic", not item.get("estimate")):
+            entity["optimistic"] = "true"
+        return entity
 
     def cover_commands(self, topic, payloads):
         return dict(zip(("payload_open", "payload_close", "payload_stop"), payloads),
@@ -1398,14 +1511,12 @@ class Discovery:
         else:
             # The format of the Node-RED flow that carries out the commands
             run = "{} --reverse {} --duration {}"
-            up, down, travel = item["open"], item["close"], item.get("travel", 30)
+            up, down, seconds = item["open"], item["close"], run_time(item)
             entity = self.cover_commands("DC_DIMMER_PAIR", [
-                run.format(up, down, travel), run.format(down, up, travel), "stop {} {}".format(up, down)])
-        entity["state_topic"] = self.state(item["topic"])
+                run.format(up, down, seconds), run.format(down, up, seconds), "stop {} {}".format(up, down)])
         if "class" in item:
             entity["device_class"] = item["class"]
-        if not item.get("estimate"):
-            entity["optimistic"] = self.BOTH_WAYS
+        entity.update(self.cover_state(item["topic"], item))
         self.add("cover", item, item["topic"].lower().replace("/", "-"), entity)
 
     def speed_fan(self, item):
