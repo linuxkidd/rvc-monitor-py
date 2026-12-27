@@ -107,3 +107,6 @@ Raspberry Pi 3B with a PiCAN2 board. Install the canbus utilities:
   sudo apt -y install mosquitto
   ~~~
 
+## License
+
+GNU Affero General Public License, version 3 (AGPL-3.0). See `LICENSE`.

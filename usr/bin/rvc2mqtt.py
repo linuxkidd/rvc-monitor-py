@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """Bridge between an RV-C CAN bus and an MQTT broker."""
 
 import argparse
