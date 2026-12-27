@@ -413,6 +413,127 @@ def test_retained_command_is_ignored(coach):
     assert coach.engine.targets["CLIMATE/0"].value == 80
 
 
+# Discovery
+
+def discover(coach):
+    return rvc2ha.Discovery(coach.config).entities()
+
+
+def entity(coach, name):
+    return discover(coach)["homeassistant/{}/config".format(name)]
+
+
+def test_unique_ids_do_not_change(coach):
+    """Home Assistant forgets the history of an entity when its id changes."""
+    known = json.loads((ROOT / "tests" / "data" / "tiffin-unique-ids.json").read_text())
+    assert {topic: e["unique_id"] for topic, e in discover(coach).items()} == known
+
+
+def test_every_state_topic_is_published(coach):
+    """Guards against an entity that never gets a value, such as Genset for GenSet."""
+    config, patterns = coach.config, []
+    for rule in config["status"]:
+        names = dict(rule.get("names", {}))
+        if isinstance(rule.get("instances"), dict):
+            names["target"] = {i: t for i, t in rule["instances"].items() if not isinstance(t, list)}
+            names["target"].update({t: t for v in rule["instances"].values() if isinstance(v, list) for t in v})
+        def words(match):
+            known = names.get(match.group(1))
+            return "({})".format("|".join(str(v) for v in known.values())) if known else "[^/]+"
+        patterns.append(rule.get("base", "CP") + "/" + rvc2ha.PLACEHOLDER.sub(words, rule["topic"]))
+    patterns += ["CP/" + item["topic"] for key in ("covers", "climate", "speed_fans") for item in config[key]]
+    patterns += ["CP/WINDOW_SHADE/({})".format("|".join(map(str, config["shades"]["instances"]))),
+                 "CP/PANEL/({})".format("|".join(map(str, config["panels"]["groups"]))),
+                 "CP/" + config["transfer_switch"]["topic"]]
+    plain = [n for n in range(256) if coach.engine.plain_load(n)]
+    patterns.append("CP/DC_DIMMER_STATUS_3/({})".format("|".join(map(str, plain))))
+    for topic, e in discover(coach).items():
+        for key, value in e.items():
+            if key.endswith("_topic") and "command" not in key and key != "availability_topic":
+                assert any(re.fullmatch(p, value) for p in patterns), (topic, key, value)
+
+
+def test_dimmable_light(coach):
+    light = entity(coach, "light/coachproxy/1")
+    assert light["name"] == "Main Ceiling" and light["device"]["name"] == "Main"
+    assert light["brightness_command_topic"] == "CPCOMMAND/DC_DIMMER_COMMAND_2/1/dim"
+    assert "brightness_scale" not in entity(coach, "light/coachproxy/13")
+
+
+def test_cover_entities(coach):
+    vent, lift = entity(coach, "cover/coachproxy/vents-1"), entity(coach, "cover/coachproxy/lifts-0")
+    assert vent["payload_open"] == "26 --reverse 27 --duration 10"
+    assert vent["payload_stop"] == "stop 26 27"
+    assert (lift["command_topic"], lift["payload_open"], lift["payload_close"], lift["payload_stop"]) == (
+        "CPCOMMAND/LIFT/0", "u", "d", "s")
+    assert entity(coach, "cover/coachproxy/shade-3")["payload_close"] == "3 69"
+
+
+def test_climate_entities(coach):
+    floor, pump = entity(coach, "climate/coachproxy/frontfloorclimate"), entity(
+        coach, "climate/coachproxy/frontclimate")
+    assert (floor["min_temp"], floor["max_temp"], floor["modes"]) == ("68", "104", ["off", "heat"])
+    assert floor["temperature_command_topic"] == "CPCOMMAND/FLOOR/SET/0"
+    assert "fan_modes" not in floor
+    assert pump["modes"] == ["off", "cool", "heat"]
+    assert pump["fan_mode_command_topic"] == "CPCOMMAND/CLIMATE/FAN/2"
+    assert pump["current_temperature_topic"] == "CP/THERMISTOR_TEMP/Front"
+
+
+def test_nothing_private_in_the_device(coach):
+    assert not any("connections" in e["device"] for e in discover(coach).values())
+
+
+def test_new_coach_gets_ids_with_its_node(coach):
+    coach.config["discovery"] = {"node": "mycoach", "main_device": {"identifiers": "X", "name": "X"},
+                                 "availability": False}
+    coach.config["switches"] = {5: {"name": "Pump"}}
+    switch = entity(coach, "switch/mycoach/switch5")
+    assert switch["unique_id"] == "mycoach-switch-switch5"
+    assert "availability_topic" not in switch
+
+
+def test_same_id_twice_is_reported(coach):
+    coach.config["lights"][2]["unique_id"] = coach.config["lights"][1]["unique_id"]
+    with pytest.raises(rvc2ha.ConfigError, match="used twice"):
+        discover(coach)
+
+
+def test_discovery_and_availability(coach):
+    service = rvc2ha.Service(coach.engine, FakeClient(), FakeClient(), clock=lambda: coach.now,
+                             discovery=rvc2ha.Discovery(coach.config))
+    status = "CP/BRIDGE/STATUS"
+    service.on_target(service.target, None, {}, 0)
+    service.publish_discovery(coach.now)
+    sent = coach.take()
+    assert len(sent) == 192 and all(t.startswith("homeassistant/") for t, _ in sent)
+    coach.load(1, 0)
+    coach.take()
+    service.publish_discovery(coach.now)
+    service.publish_discovery(coach.now)
+    assert coach.take() == [(status, "online")]
+    coach.now += 61
+    service.publish_discovery(coach.now)
+    assert coach.take() == [(status, "offline")]
+    coach.load(1, 0)
+    coach.take()
+    service.publish_discovery(coach.now)
+    assert coach.take() == [(status, "online")]
+    service.on_target(service.target, None, {}, 0)      # the broker may have lost everything
+    service.publish_discovery(coach.now)
+    assert len(coach.take()) == 193
+
+
+def test_dead_bus_at_the_start_is_offline(coach):
+    service = rvc2ha.Service(coach.engine, FakeClient(), FakeClient(), clock=lambda: coach.now,
+                             discovery=rvc2ha.Discovery(coach.config))
+    service.publish_discovery(coach.now)
+    assert coach.take() == []
+    coach.now += 60
+    service.publish_discovery(coach.now)
+    assert coach.take() == [("CP/BRIDGE/STATUS", "offline")]
+
+
 # Definition files
 
 @pytest.mark.parametrize("path", COACHES, ids=lambda p: p.stem)
@@ -435,7 +556,13 @@ def test_coach_file_matches_the_spec(path, spec):
     (lambda c: c["covers"][0].update(open="26"), "not a number"),
     (lambda c: c.pop("loads"), "loads: missing"),
     (lambda c: c["covers"][0].update(travel=0), "travel"),
-    (lambda c: c["climate"][0].pop("steps"), "need each other"),
+    (lambda c: c["climate"][0].pop("command"), "steps needs command"),
+    (lambda c: c["climate"][2].pop("command"), "missing command"),
+    (lambda c: c["lights"][1].pop("name"), "missing name"),
+    (lambda c: c["lights"].update({"x": {"name": "X"}}), "not a number"),
+    (lambda c: c["shades"]["instances"][3].update(nme="x"), "unknown nme"),
+    (lambda c: c["entities"][0]["list"][1].update(kind="volt"), "unknown kind"),
+    (lambda c: c["covers"][3].pop("payloads"), "command needs payloads"),
     (lambda c: c["climate"][0].update(steps=[77, 68]), "rising numbers"),
 ])
 def test_mistakes_are_reported(change, message):

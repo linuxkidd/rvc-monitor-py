@@ -91,6 +91,12 @@ rvc2ha.py --dry-run -c coach.yml -r BROKER         # print the states, publish n
 rvc2ha.py --shadow TEST -c coach.yml -b HA_BROKER  # publish to TEST/CP/... to compare
 ```
 
+With a `discovery` section in the coach file, Home Assistant creates the lights, covers, climate zones and
+sensors by itself (MQTT discovery), and shows them as unavailable when the coach cannot be reached. Look at
+the result with `--print-discovery`. Never change a `unique_id` later: the entity would lose its history.
+An entity that you remove from the file stays in Home Assistant until you clear its retained message, with
+`mosquitto_pub -r -n -t homeassistant/.../config`.
+
 Contributions of definition files for other coaches are welcome.
 
 ## Upgrading from earlier versions

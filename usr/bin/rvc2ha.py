@@ -62,24 +62,35 @@ def encode(payload):
 # --- Definition file -------------------------------------------------------
 
 LIMITS = {"min_interval", "deadband"}
+# What Home Assistant needs to know about a device. extra is added as it is
+ENTITY = {"id", "unique_id", "name", "device", "icon", "extra"}
 SECTIONS = {
     # section: (required keys, optional keys)
     "status": ({"dgn", "topic"}, {"base", "value", "fields", "pass", "when", "data_prefix",
                                   "instances", "names", "na_zero", "stale", "event"} | LIMITS),
-    "speed_fans": ({"topic", "speeds"}, {"name"}),
-    "covers": ({"topic", "open", "close"}, {"name", "travel"}),
-    "climate": ({"topic", "thermostat"}, {"name", "air_conditioner", "heat_load", "ambient",
-                                             "steps", "set_command"} | LIMITS),
+    "speed_fans": ({"topic", "speeds"}, ENTITY),
+    "covers": ({"topic", "open", "close"}, {"travel", "class", "command", "payloads"} | ENTITY),
+    "climate": ({"topic", "thermostat"}, {"air_conditioner", "heat_load", "ambient", "steps", "command",
+                                             "temperature", "range"} | LIMITS | ENTITY),
 }
 SINGLE = {
     "loads": ({"dgn"}, {"topic", "ignore"}),
     "shades": ({"topic"}, {"instances", "travel"}),
     "panels": ({"topic", "groups"}, {"all"}),
     "transfer_switch": ({"topic", "dgn", "sources"}, set()),
+    "discovery": ({"node", "main_device"}, {"prefix", "unique_ids", "device", "device_ids", "availability"}),
 }
+# Sections with an entity for each number
+NUMBERED = {"lights": {"dimmable"}, "switches": set(), "fans": set(), "locks": set()}
 SETTINGS = {"version", "name", "base", "command_base", "refresh", "timeout"}
 VALUE_KEYS = {"field", "map", "default", "na", "scale", "divide_by", "round", "floor",
               "wrap_below", "wrap_add"}
+
+
+# device_class, unit
+KINDS = {"voltage": ("voltage", "V"), "current": ("current", "A"), "frequency": ("frequency", "Hz"),
+         "power": ("power", "W"), "reactive_power": ("reactive_power", "var"),
+         "temperature": ("temperature", "\u00b0F"), "duration": ("duration", "h"), "percent": (None, "%")}
 
 
 def check_keys(where, item, required, optional):
@@ -94,7 +105,8 @@ def check_keys(where, item, required, optional):
 
 def check_config(config):
     """Raise ConfigError when the definition file has a mistake."""
-    check_keys("coach file", config, {"version"}, SETTINGS | SECTIONS.keys() | SINGLE.keys())
+    check_keys("coach file", config, {"version"}, SETTINGS | SECTIONS.keys() | SINGLE.keys()
+               | NUMBERED.keys() | {"entities"})
     if config["version"] != 1:
         raise ConfigError("version must be 1")
     for key in ("refresh", "timeout"):
@@ -109,6 +121,24 @@ def check_config(config):
     for section, keys in SINGLE.items():
         if section in config:
             check_keys(section, config[section], *keys)
+
+    for section, optional in NUMBERED.items():
+        for key, item in config.get(section, {}).items():
+            if not isinstance(key, int):
+                raise ConfigError("{}: {!r} is not a number".format(section, key))
+            check_keys("{}[{}]".format(section, key), item, {"name"}, ENTITY | optional)
+    for section, key in (("shades", "instances"), ("panels", "groups")):
+        items = config.get(section, {}).get(key)
+        for number_, item in items.items() if isinstance(items, dict) else []:
+            check_keys("{}[{}]".format(section, number_), item, set(), ENTITY)
+    for index, group in enumerate(config.get("entities", [])):
+        where = "entities[{}]".format(index)
+        check_keys(where, group, {"list"}, {"repeat"})
+        for item in group["list"]:
+            check_keys(where, item, {"component", "id", "name"},
+                       {"topic", "base", "field", "kind", "command"} | ENTITY)
+            if item.get("kind", "") not in KINDS and "kind" in item:
+                raise ConfigError("{}: unknown kind {}".format(where, item["kind"]))
 
     for index, rule in enumerate(config.get("status", [])):
         where = "status[{}] ({})".format(index, rule["topic"])
@@ -125,12 +155,18 @@ def check_config(config):
 
     for index, zone in enumerate(config.get("climate", [])):
         where = "climate[{}] ({})".format(index, zone["topic"])
-        if ("steps" in zone) != ("set_command" in zone):
-            raise ConfigError(where + ": steps and set_command need each other")
+        if "steps" in zone and "command" not in zone:
+            raise ConfigError(where + ": steps needs command")
         steps = zone.get("steps", [1, 2])
         if not isinstance(steps, list) or len(steps) < 2 or None in map(number, steps) \
                 or steps != sorted(set(steps)):
             raise ConfigError(where + ": steps must be a list of rising numbers")
+
+        if "name" in zone and "discovery" in config and "command" not in zone:
+            raise ConfigError(where + ": missing command")
+    for cover in config.get("covers", []):
+        if ("command" in cover) != ("payloads" in cover) or len(cover.get("payloads", "123")) != 3:
+            raise ConfigError(cover["topic"] + ": command needs payloads for open, close and stop")
 
     used = {}
     for section, loads in load_users(config):
@@ -650,7 +686,7 @@ class Engine:
         self.on("THERMOSTAT_STATUS_1", thermostat)
         if target is not None:
             self.commands["{}/{}".format(self.config.get("command_base", "CPCOMMAND"),
-                                         zone["set_command"])] = set_target
+                                         zone["command"].format(what="SET"))] = set_target
         if "air_conditioner" in zone:
             self.on("AIR_CONDITIONER_STATUS", air_conditioner)
         if "ambient" in zone:
@@ -676,6 +712,197 @@ class Engine:
         self.publish(self.config["transfer_switch"]["topic"], source, now)
 
 
+# --- Home Assistant discovery ----------------------------------------------
+
+class Discovery:
+    """Describe the devices to Home Assistant, so that it creates the entities.
+
+    entities() returns {topic: configuration}. Home Assistant recognizes an
+    entity by its unique_id: when that changes, it loses the history and the
+    settings of the user.
+    """
+
+    IS_ON = '{% if value!="0" %}ON{% else %}OFF{% endif %}'
+    SPEED_ON = "{% if ( value | int ) > 0 %}ON{% else %}OFF{% endif %}"
+
+    def __init__(self, config):
+        self.config = config
+        self.settings = config["discovery"]
+        self.base = config.get("base", "CP")
+        self.command_base = config.get("command_base", "CPCOMMAND")
+        self.found = {}
+
+    def status_topic(self):
+        return "{}/{}".format(self.base, self.settings.get("availability", "BRIDGE/STATUS"))
+
+    def entities(self):
+        self.found = {}
+        for load, item in self.config.get("lights", {}).items():
+            self.light(item, str(load), self.load_topic(load), "DC_DIMMER_COMMAND_2/{}".format(load), "/dim",
+                       item.get("dimmable"), {"icon": "mdi:light-recessed", "expire_after": 60})
+        panels = self.config.get("panels", {})
+        for group, item in self.named(panels.get("groups")):
+            self.light(item, "panel{}".format(group), self.state(panels["topic"].format(group=group)),
+                       "PANEL/{}".format(group), "", True, {"icon": "mdi:bulkhead-light"})
+        for component, section, name in (("switch", "switches", "switch{}"), ("fan", "fans", "fan-{}")):
+            for load, item in self.config.get(section, {}).items():
+                self.add(component, item, name.format(load), {
+                    "state_topic": self.load_topic(load),
+                    "command_topic": self.command("DC_DIMMER_COMMAND_2/{}".format(load)),
+                    "payload_on": "100", "payload_off": "0"})
+        for lock, item in self.config.get("locks", {}).items():
+            self.add("lock", item, "lock-{}".format(lock), {
+                "state_topic": self.state("LOCK/{}".format(lock)),
+                "command_topic": self.command("LOCK/{}".format(lock)), "optimistic": "true"})
+        for item in self.config.get("covers", []):
+            if "name" in item:
+                self.cover(item)
+        shades = self.config.get("shades", {})
+        for shade, item in self.named(shades.get("instances")):
+            self.add("cover", item, "shade-{}".format(shade), dict(
+                self.cover_commands("WINDOW_SHADE/{}".format(shade),
+                                    ["{} {}".format(shade, code) for code in (133, 69, 4)]),
+                state_topic=self.state(shades["topic"].format(instance=shade)),
+                device_class="shutter", optimistic="true"))
+        for item in self.config.get("speed_fans", []):
+            if "name" in item:
+                self.speed_fan(item)
+        for item in self.config.get("climate", []):
+            if "name" in item:
+                self.climate(item)
+        for group in self.config.get("entities", []):
+            for words in group.get("repeat", [{}]):
+                for item in group["list"]:
+                    self.plain(self.fill(item, words))
+        return self.found
+
+    @staticmethod
+    def named(items):
+        """The numbered items that have a name. The others are not shown."""
+        return [(n, item) for n, item in items.items() if "name" in item] if isinstance(items, dict) else []
+
+    @classmethod
+    def fill(cls, value, words):
+        """Replace the {words} of a repeated entity in all of its texts."""
+        if isinstance(value, dict):
+            return {key: cls.fill(item, words) for key, item in value.items()}
+        if isinstance(value, str) and words:
+            for word, text in words.items():
+                value = value.replace("{" + word + "}", str(text))
+        return value
+
+    def state(self, topic, base=None):
+        return "{}/{}".format(base or self.base, topic)
+
+    def command(self, topic):
+        return "{}/{}".format(self.command_base, topic)
+
+    def load_topic(self, load):
+        return self.state(self.config["loads"]["topic"].format(instance=load))
+
+    def add(self, component, item, default_id, entity):
+        node = self.settings["node"]
+        words = {"node": node, "component": component, "id": item.get("id", default_id)}
+        entity = dict(entity, name=item["name"], device=self.device(item.get("device")))
+        entity["unique_id"] = item.get("unique_id") or self.settings.get(
+            "unique_ids", "{node}-{component}-{id}").format(**words)
+        if "icon" in item:
+            entity["icon"] = item["icon"]
+        entity.update(item.get("extra", {}))
+        if self.settings.get("availability", True):
+            entity["availability_topic"] = self.status_topic()
+        topic = "{}/{component}/{node}/{id}/config".format(self.settings.get("prefix", "homeassistant"), **words)
+        if topic in self.found:
+            raise ConfigError("discovery: {} is used twice".format(topic))
+        if any(entity["unique_id"] == other["unique_id"] for other in self.found.values()):
+            raise ConfigError("discovery: unique_id {} is used twice".format(entity["unique_id"]))
+        self.found[topic] = entity
+
+    def device(self, name):
+        main = self.settings["main_device"]
+        if name is None:
+            return dict(main)
+        short = self.settings.get("device_ids", {}).get(name, name.replace(" ", "_"))
+        return dict(self.settings.get("device", {}), name=name, via_device=main["identifiers"],
+                    identifiers="{}-{}".format(self.settings["node"], short))
+
+    def light(self, item, default_id, state, command, dim, dimmable, entity):
+        entity = dict(entity, state_topic=state, command_topic=self.command(command))
+        if dimmable:
+            entity.update(
+                brightness_state_topic=state, brightness_command_topic=self.command(command + dim),
+                brightness_scale=100, on_command_type="brightness", payload_on="ON", payload_off="OFF",
+                state_value_template=self.IS_ON)
+        else:
+            entity.update(payload_on=100, payload_off=0)
+        self.add("light", item, default_id, entity)
+
+    def cover_commands(self, topic, payloads):
+        return dict(zip(("payload_open", "payload_close", "payload_stop"), payloads),
+                    command_topic=self.command(topic))
+
+    def cover(self, item):
+        if "command" in item:
+            entity = self.cover_commands(item["command"], item["payloads"])
+        else:
+            # The format of the Node-RED flow that carries out the commands
+            run = "{} --reverse {} --duration {}"
+            up, down, travel = item["open"], item["close"], item.get("travel", 30)
+            entity = self.cover_commands("DC_DIMMER_PAIR", [
+                run.format(up, down, travel), run.format(down, up, travel), "stop {} {}".format(up, down)])
+        entity["state_topic"] = self.state(item["topic"])
+        if "class" in item:
+            entity["device_class"] = item["class"]
+        self.add("cover", item, item["topic"].lower().replace("/", "-"), entity)
+
+    def speed_fan(self, item):
+        state, command = self.state(item["topic"]), self.command(item["topic"])
+        self.add("fan", item, item["topic"].lower(), {
+            "state_topic": state, "state_value_template": self.SPEED_ON, "command_topic": command,
+            "payload_on": "ON", "payload_off": "OFF", "percentage_command_topic": command,
+            "percentage_state_topic": state, "percentage_state_template": "{{ value | int }}",
+            "speed_range_min": min(item["speeds"].values()), "speed_range_max": max(item["speeds"].values())})
+
+    def climate(self, item):
+        state = self.state(item["topic"])
+        entity = {"temperature_unit": "F", "modes": ["off", "heat"]}
+
+        def show(name, field):
+            entity[name + "_topic"], entity[name + "_template"] = state, "{{ value_json." + field + " }}"
+
+        show("action", "action")
+        show("mode_state", "mode")
+        show("temperature_state", "setpoint")
+        entity["mode_command_topic"] = self.command(item["command"].format(what="MODE"))
+        entity["temperature_command_topic"] = self.command(item["command"].format(what="SET"))
+        if "air_conditioner" in item:
+            entity["modes"], entity["fan_modes"] = ["off", "cool", "heat"], ["auto", "low", "high"]
+            show("fan_mode_state", "fanmode")
+            entity["fan_mode_command_topic"] = self.command(item["command"].format(what="FAN"))
+        if "temperature" in item:
+            entity["current_temperature_topic"] = self.state(item["temperature"])
+        elif "ambient" in item:
+            show("current_temperature", "measured")
+        steps = item.get("steps", item.get("range", [50, 86]))
+        entity["min_temp"], entity["max_temp"] = str(steps[0]), str(steps[-1])
+        self.add("climate", item, item["topic"].lower().replace("/", "-"), entity)
+
+    def plain(self, item):
+        entity = {}
+        if "topic" in item:
+            entity["state_topic"] = self.state(item["topic"], item.get("base"))
+        if "command" in item:
+            entity["command_topic"] = self.command(item["command"])
+        if "field" in item:
+            entity["value_template"] = "{{ value_json['" + item["field"] + "'] }}"
+        if "kind" in item:
+            device_class, entity["unit_of_measurement"] = KINDS[item["kind"]]
+            entity["state_class"] = "measurement"
+            if device_class:
+                entity["device_class"] = device_class
+        self.add(item["component"], item, item["id"], entity)
+
+
 # --- MQTT ------------------------------------------------------------------
 
 def create_client(username, password, cafile):
@@ -699,7 +926,7 @@ def host_port(text, default):
 class Service:
     RESTORE_SECONDS = 5
 
-    def __init__(self, engine, source, target, topic="RVC", clock=time.monotonic):
+    def __init__(self, engine, source, target, topic="RVC", clock=time.monotonic, discovery=None):
         self.engine = engine
         self.source = source
         self.topic = topic
@@ -709,6 +936,10 @@ class Service:
         source.on_connect = self.on_source
         source.on_message = self.on_message
         self.target = target
+        self.discovery = discovery
+        self.announce = False       # True: describe the devices again
+        self.online = None          # what was last published. None: nothing yet
+        self.started = clock()
         self.restore_until = None   # restoring happens once, after the first connection
         self.restored = False
         if target is not None:
@@ -730,6 +961,7 @@ class Service:
         log("Connected to the Home Assistant broker")
         for topic in self.engine.commands:
             client.subscribe(topic)
+        self.announce = True
         if self.restored:
             self.put((None, None))
         else:
@@ -770,6 +1002,22 @@ class Service:
         except (ValueError, TypeError, KeyError, AttributeError) as error:
             log("Ignoring {}: {!r}".format(topic, error))
 
+    def publish_discovery(self, now):
+        """Describe the devices, and tell whether anything is heard from the coach."""
+        if self.discovery is None:
+            return
+        send = self.engine.publisher.send
+        if self.announce:
+            self.announce, self.online = False, None
+            for topic, entity in self.discovery.entities().items():
+                send(topic, json.dumps(entity, separators=(",", ":")))
+        online = now - self.engine.publisher.heard < self.engine.timeout
+        if not online and now - self.started < self.engine.timeout:
+            return      # too early to tell
+        if online != self.online:
+            self.online = online
+            send(self.discovery.status_topic(), "online" if online else "offline")
+
     def run(self):
         next_poll = self.clock()
         while self.running:
@@ -779,6 +1027,7 @@ class Service:
                 pass
             if self.clock() >= next_poll:
                 self.engine.poll(self.clock())
+                self.publish_discovery(self.clock())
                 if self.restore_until is not None and self.clock() >= self.restore_until:
                     self.restore_until = None
                     self.engine.restoring = False
@@ -802,6 +1051,8 @@ def parse_args(argv=None):
     parser.add_argument("--shadow", metavar="PREFIX",
                         help="For comparing: put PREFIX/ before every topic, and do not retain")
     parser.add_argument("--dry-run", action="store_true", help="Print instead of publishing")
+    parser.add_argument("--print-discovery", action="store_true",
+                        help="Print what Home Assistant would be told about the devices and exit")
     parser.add_argument("--check", action="store_true", help="Check the definition file and exit")
     return parser.parse_args(argv)
 
@@ -810,6 +1061,8 @@ def main(argv=None):
     args = parse_args(argv)
     try:
         config = load_config(args.config)
+        discovery = Discovery(config) if "discovery" in config else None
+        entities = discovery.entities() if discovery else {}
     except Exception as error:      # YAML errors have many types
         log("{}: {}".format(args.config, error))
         return 2
@@ -817,13 +1070,19 @@ def main(argv=None):
         print("{}: OK".format(args.config))
         return 0
 
+    if args.print_discovery:
+        print(json.dumps(entities, indent=1, ensure_ascii=False))
+        return 0
+
     target = None
     if not args.dry_run:
         target = create_client(args.ha_username, os.environ.get("RVC2HA_HA_PASSWORD"), args.ha_cafile)
 
+    def prefixed(topic):
+        return "{}/{}".format(args.shadow, topic) if args.shadow else topic
+
     def send(topic, payload):
-        if args.shadow:
-            topic = "{}/{}".format(args.shadow, topic)
+        topic = prefixed(topic)
         if target is None:
             print(topic, payload, flush=True)
         else:
@@ -831,7 +1090,10 @@ def main(argv=None):
 
     publisher = Publisher(send, config.get("refresh", 30), config.get("timeout", 60))
     source = create_client(args.rvc_username, os.environ.get("RVC2HA_RVC_PASSWORD"), args.rvc_cafile)
-    service = Service(Engine(config, publisher), source, target, args.topic)
+    service = Service(Engine(config, publisher), source, target, args.topic, discovery=discovery)
+    if target is not None and discovery is not None:
+        # The broker sends this when the program or its connection dies
+        target.will_set(prefixed(discovery.status_topic()), "offline", retain=not args.shadow)
 
     def stop(signum, frame):
         service.running = False
@@ -845,6 +1107,8 @@ def main(argv=None):
         client.connect_async(*host_port(broker, 8883 if cafile else 1883))
         client.loop_start()     # keeps trying until the broker answers
     service.run()
+    if target is not None and discovery is not None:
+        send(discovery.status_topic(), "offline")
     for client, _, _ in clients:
         client.disconnect()
         client.loop_stop()
