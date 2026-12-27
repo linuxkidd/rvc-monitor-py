@@ -6,9 +6,9 @@ import ruamel.yaml as yaml
 
 def signal_handler(signal, frame):
     global t
-    print('')
-    print('You pressed Ctrl+C!  Exiting...')
-    print('')
+    print('',flush=True)
+    print('You pressed Ctrl+C!  Exiting...',flush=True)
+    print('',flush=True)
     t.kill_received = True
     exit(0)
 
@@ -16,41 +16,35 @@ signal.signal(signal.SIGINT, signal_handler)
 
 def on_mqtt_connect(client, userdata, flags, rc):
     if debug_level:
-        print("MQTT Connected with code "+str(rc))
+        print("MQTT Connected with code "+str(rc),flush=True)
     client.subscribe([
         (mqttTopic + "/transmit/#", 0)
         ])
 
 def on_mqtt_subscribe(client, userdata, mid, granted_qos):
     if debug_level:
-        print("MQTT Sub: "+str(mid))
+        print("MQTT Sub: "+str(mid),flush=True)
 
 def on_mqtt_message(client, userdata, msg):
-    topic=msg.topic[13:]
-    if debug_level:
-        print("Send CAN ID: "+topic+" Data: "+msg.payload.decode('ascii'))
-    #can_tx(devIds[dev],[ commands[msg.payload.decode('ascii')] ])
+    topic = msg.topic.split("/")[-1]
+    #if debug_level:
+    print("Send CAN ID: " + topic + " Data: " + msg.payload.decode('ascii'),flush=True)
+    can_tx(int(topic,16), msg.payload.decode('ascii'))
 
-# can_tx(canid, canmsg)
-#    canid = numeric CAN ID, not string
-#    canmsg = Array of numeric values to transmit
-#           - Alternately, a string of two position hex values can be accepted
-#
-# Examples:
-#   can_tx( 0x19FEDB99, [0x02, 0xFF, 0xC8, 0x03, 0xFF, 0x00, 0xFF, 0xFF] )
-#   can_tx( 0x19FEDB99, '02FFC803FF00FFFF' )
-#
 def can_tx(canid,canmsg):
     if isinstance(canmsg, str):
         tmp = canmsg
         canmsg = [int(tmp[x:x+2],16) for x in range( 0, len(tmp), 2 )]
-    msg = can.Message(arbitration_id=canid, data=canmsg, extended_id=True)
+    try:
+        msg = can.Message(arbitration_id=canid, data=canmsg, is_extended_id=True)
+    except TypeError as err:
+        print("Error constructing CAN message: "+err,flush=True)
     try:
         bus.send(msg)
         if debug_level>0:
-            print("Message sent on {}".format(bus.channel_info))
-    except can.CanError:
-        print("CAN Send Failed")
+            print("Message sent on {}".format(bus.channel_info),flush=True)
+    except can.CanError as err:
+        print("CAN Send Failed"+err,flush=True)
 
 class CANWatcher(threading.Thread):
     def __init__(self):
@@ -65,10 +59,19 @@ class CANWatcher(threading.Thread):
 
 def rvc_decode(mydgn, mydata):
     result = { 'dgn':mydgn, 'data':mydata, 'name':"UNKNOWN-"+mydgn }
-    if mydgn not in spec:
+    #result = { 'dgn':mydgn, 'data':mydata, 'name':"UNKNOWN-"+mydgn, 'pktepoch': time.time(), 'pktdatetime': time.strftime("%Y-%m-%d %H:%M:%S") }
+    match = ""
+    for x in range(5,0,-1):
+        testdgn = mydgn[0:x]+"XXXXX"
+        if testdgn[0:5] in spec:
+            match = testdgn[0:5]
+            break
+
+    if match == "":
+        result['instance'] = int(get_bytes(mydata,0),16)
         return result
 
-    decoder = spec[mydgn]
+    decoder = spec[match]
     result['name'] = decoder['name']
     params = []
     try:
@@ -82,16 +85,24 @@ def rvc_decode(mydgn, mydata):
         pass
 
     param_count = 0
+
     for param in params:
         if parameterized_strings:
             param['name'] = parameterize_string(param['name'])
 
         try:
             mybytes = get_bytes(mydata,param['byte'])
-            myvalue = int(mybytes,16) # Get the decimal value of the hex bytes
+            if 'type' in param:
+                if param['type'].lower() == "ascii":
+                    myvalue = bytearray.fromhex(re.sub(r'(FF)+$','',mybytes)).decode()
+                else:
+                    myvalue = int(mybytes,16)
+            else:
+                myvalue = int(mybytes,16) # Get the decimal value of the hex bytes
         except:
             # If you get here, it's because the params had more bytes than the data packet.
             # Thus, skip the rest of the processing
+            print(f"Failure to decode: {mydgn}: {param['byte']} / {param['name']} / {mydata}")
             continue
 
         try:
@@ -133,6 +144,9 @@ def rvc_decode(mydgn, mydata):
 
     if param_count == 0:
         result['DECODER PENDING'] = 1
+    else:
+        if 'address' not in result and match.count("X") > 0:
+            result['address']=int(mydgn[-x+1:],16)
 
     return result
 
@@ -215,8 +229,15 @@ def main():
         retain=True
 
     def getLine():
+        global lastQueueSize
         if q.empty():  # Check if there is a message in queue
             return
+
+        if int(time.time()) - lastQueueSize > 5:
+            lastQueueSize = int(time.time())
+            qsize = q.qsize()
+            if qsize > 50:
+                print(f"Warning - Queue Size: {qsize}", flush=True)
 
         message = q.get()
         if debug_level>0:
@@ -229,23 +250,31 @@ def main():
             srcAD = "{0:02X}".format(int(canID[24:],2))
         except Exception as e:
             if debug_level>0:
-                print(f"Failed to parse {message}: {e}")
+                print(f"Failed to parse {message}: {e}",flush=True)
         else:
             if debug_level>0:
                 print("DGN: {0:s}, Prio: {1:d}, srcAD: {2:s}, Data: {3:s}".format(
-                    dgn,prio,srcAD,", ".join("{0:02X}".format(x) for x in message.data)))
+                    dgn,prio,srcAD,", ".join("{0:02X}".format(x) for x in message.data)),flush=True)
 
-            myresult=rvc_decode(dgn,"".join("{0:02X}".format(x) for x in message.data))
+            myresult = rvc_decode(dgn,"".join("{0:02X}".format(x) for x in message.data))
+            myresult['srcAD'] = srcAD
 
             if screenOut>0:
-                print(json.dumps(myresult))
+                print(json.dumps(myresult),flush=True)
 
             if mqttOut:
                 topic = mqttTopic + "/" + myresult['name']
                 try:
                     topic += "/" + str(myresult['instance'])
+                    try:
+                        topic += "/" + str(myresult['driver index'])
+                    except:
+                        pass
                 except:
-                    pass
+                    try:
+                        topic += "/" + str(myresult['address'])
+                    except:
+                        pass
                 mqttc.publish(topic,json.dumps(myresult),retain=retain)
 
     def mainLoop():
@@ -253,7 +282,7 @@ def main():
             mqttc.loop_start()
         while True:
             getLine()
-            time.sleep(0.001)
+            #time.sleep(0.0000001)
         if mqttOut:
             mqttc.loop_stop()
     mainLoop()
@@ -265,7 +294,7 @@ if __name__ == "__main__":
     parser.add_argument("-i", "--interface", default = "can0", help="CAN interface to use")
     parser.add_argument("-m", "--mqtt", default = 0, type=int, choices=[0, 1, 2], help="Send to MQTT, 1=Publish, 2=Retain")
     parser.add_argument("-o", "--output", default = 0, type=int, choices=[0, 1], help="Dump parsed data to stdout")
-    parser.add_argument("-s", "--specfile", default = "/etc/rvc/rvc-spec.yml", help="RVC Spec file")
+    parser.add_argument("-s", "--specfile", default = "/coachproxy/etc/rvc-spec.yml", help="RVC Spec file")
     parser.add_argument("-t", "--topic", default = "RVC", help="MQTT topic prefix")
     parser.add_argument("-p", "--pstrings", action='store_true', help="Send parameterized strings to mqtt")
     args = parser.parse_args()
@@ -285,28 +314,30 @@ if __name__ == "__main__":
         mqttc.on_message = on_mqtt_message
 
         try:
-            print("Connecting to MQTT: {0:s}".format(broker_address))
+            print("Connecting to MQTT: {0:s}".format(broker_address),flush=True)
             mqttc.connect(broker_address, port=1883) #connect to broker
         except:
-            print("MQTT Broker Connection Failed")
+            print("MQTT Broker Connection Failed",flush=True)
 
     try:
-        print("Connecting to CAN-Bus interface: {0:s}".format(args.interface))
-        bus = can.interface.Bus(channel=args.interface, bustype='socketcan_native')
+        print("Connecting to CAN-Bus interface: {0:s}".format(args.interface),flush=True)
+        bus = can.interface.Bus(channel=args.interface, bustype='socketcan')
     except OSError:
-        print('Cannot find interface.')
+        print('Cannot find interface.',flush=True)
         exit()
 
-    print("Loading RVC Spec file {}.".format(args.specfile))
+    print("Loading RVC Spec file {}.".format(args.specfile),flush=True)
     with open(args.specfile,'r') as specfile:
         try:
             spec=yaml.round_trip_load(specfile)
         except yaml.YAMLError as err:
-            print(err)
+            print(err,flush=True)
             exit(1)
+#    for key in spec:
+#            print(f"Loaded: {key}",flush=True)
+    print("Processing start...",flush=True)
 
-    print("Processing start...")
-
+    lastQueueSize = 0
     q = queue.Queue()
     t = CANWatcher()	# Start CAN receive thread
     t.start()
