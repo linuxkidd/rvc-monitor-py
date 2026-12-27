@@ -83,6 +83,7 @@ SINGLE = {
     "panels": ({"topic", "groups"}, {"all"}),
     "transfer_switch": ({"topic", "dgn", "sources"}, set()),
     "generator": ({"command", "start", "stop"}, {"prime_time", "start_time", "stop_time"}),
+    "diagnostics": ({"modules"}, {"missing_after"}),
     "discovery": ({"node", "main_device"}, {"prefix", "unique_ids", "device", "device_ids", "availability"}),
 }
 # Sections with an entity for each number
@@ -202,6 +203,22 @@ def check_config(config):
     for cover in config.get("covers", []):
         if ("command" in cover) != ("payloads" in cover) or len(cover.get("payloads", "123")) != 3:
             raise ConfigError(cover["topic"] + ": command needs payloads for open, close and stop")
+
+    if "diagnostics" in config:
+        modules = config["diagnostics"]["modules"]
+        if not isinstance(modules, dict):
+            raise ConfigError("diagnostics: modules must be a mapping")
+        for address, module in modules.items():
+            where = "diagnostics[{}]".format(address)
+            if not isinstance(address, str) or not re.fullmatch("[0-9A-F]{2}", address):
+                raise ConfigError(where + ': the address must be two hex digits in quotes, such as "8B"')
+            check_keys(where, module, set(), {"name", "device", "sensors", "ignore"})
+            if module.get("sensors") and "name" not in module:
+                raise ConfigError(where + ": sensors needs name")
+            if not all(re.fullmatch(r"\d+-\d+-\d+-\d+", str(code)) for code in module.get("ignore", [])):
+                raise ConfigError(where + ": ignore needs fault codes such as 73-3-8-5")
+        if (number(config["diagnostics"].get("missing_after", 30)) or 0) < 10:
+            raise ConfigError("diagnostics: missing_after must be at least 10 seconds")
 
     for key in ("prime_time", "start_time", "stop_time"):
         seconds = config.get("generator", {}).get(key, 5)
@@ -466,6 +483,135 @@ class Shade(Cover):
         self.until = None
 
 
+class Diagnostics:
+    """Faults that the modules report, modules that went silent, and overcurrents.
+
+    Every RV-C module sends its health (DM_RV, or DM_1 on Spyder systems) at
+    least every 5 seconds, with one message for each fault. A fault is over
+    when it is not repeated.
+    A fault code is type-instance-point-failure: the default source address of
+    the kind of device, the instance (0: the whole device), the service point
+    number and the failure mode, as in chapter 3.2.5 of the RV-C specification.
+    """
+
+    FAULT_TIME = 15         # seconds
+    BUS_SILENT = 10
+    OVERCURRENT = 6         # a failure mode
+    FAILURES = {
+        0: "above normal range", 1: "below normal range", 2: "erratic or invalid value",
+        3: "short circuit to high voltage", 4: "short circuit to low voltage", 5: "open circuit or low current",
+        6: "grounded circuit or overcurrent", 7: "mechanical device not responding", 8: "wrong frequency or pulse width",
+        9: "not updating", 10: "fluctuating value", 11: "failure not identifiable", 12: "bad module",
+        13: "calibration required", 15: "above normal", 16: "far above normal", 17: "below normal",
+        18: "far below normal", 19: "invalid network data", 20: "network device not responding",
+        21: "other network device not responding", 22: "reverse polarity"}
+    # These have fields that end in "overcurrent status"
+    SOURCES = ("WINDOW_SHADE_CONTROL_STATUS", "CIRCULATION_PUMP_STATUS", "WATERHEATER_STATUS_2")
+
+    def __init__(self, config, on, publish):
+        self.config = config
+        self.modules = config["diagnostics"]["modules"]
+        self.missing_after = config["diagnostics"].get("missing_after", 30)
+        self.publish = publish
+        self.since = None           # since when the bus is alive without a break
+        self.seen = {}              # address: time
+        self.faults = {}            # (address, code): (text, failure mode, time)
+        self.overcurrents = {}      # where: text
+        self.sent = {}
+        for dgn in ("DM_1", "DM_RV"):
+            on(dgn, self.health)
+        for dgn in self.SOURCES + ((config["loads"]["dgn"],) if "loads" in config else ()):
+            on(dgn, self.overcurrent)
+
+    def name(self, address):
+        return self.modules.get(address, {}).get("name", "Module " + address)
+
+    def health(self, message, now):
+        address = message.get("srcAD")
+        if address is None:
+            return
+        self.seen[address] = now
+        if "01" not in (message.get("yellow lamp status"), message.get("red lamp status")):
+            return
+        point = [number(message.get(key)) for key in ("dsa", "spn-msb", "spn-isb", "spn-lsb", "fmi")]
+        if None in point:
+            return
+        kind, high, middle, low, failure = (int(value) for value in point)
+        # Points from 100 hex are about one instance, which is in the middle byte
+        instance, spn = (middle, high << 3 | low) if high else (0, middle << 3 | low)
+        code = "{}-{}-{}-{}".format(kind, instance, spn, failure)
+        if code in map(str, self.modules.get(address, {}).get("ignore", [])):
+            return
+        text = "{}: {} ({})".format(self.name(address), self.FAILURES.get(failure, "fault"), code)
+        self.faults[address, code] = (text, failure, now)
+
+    def overcurrent(self, message, now):
+        instance = message.get("instance")
+        for field, value in message.items():
+            if field.endswith("overcurrent status"):
+                where = message.get("name"), instance, field
+                self.overcurrents.pop(where, None)
+                if number(value) == 1:
+                    self.overcurrents[where] = self.part(message.get("name"), instance, field)
+
+    def part(self, dgn, instance, field):
+        if dgn == "WINDOW_SHADE_CONTROL_STATUS":
+            items = self.config.get("shades", {}).get("instances")
+            item = items.get(instance, {}) if isinstance(items, dict) else {}
+            text = item.get("name", "Shade {}".format(instance))
+        elif dgn in self.SOURCES:
+            return "{} {}".format("Pump" if dgn.startswith("CIRC") else "Water heater " + field.split(" over")[0], instance)
+        else:
+            item = next((self.config[key][instance] for key in ("lights", "switches", "fans")
+                         if instance in self.config.get(key, {})), None) or next(
+                (c for c in self.config.get("covers", []) if instance in (c["open"], c["close"])), {})
+            text = item.get("name", "Load {}".format(instance))
+        return "{} {}".format(item["device"], text) if "device" in item else text
+
+    def poll(self, now, heard):
+        if now - heard >= self.BUS_SILENT:
+            self.since = None       # nothing is known about the modules
+            return
+        if self.since is None:
+            self.since = now
+        if not self.seen:
+            return                  # an rvc2mqtt.py that does not tell who sent a message
+        self.faults = {key: fault for key, fault in self.faults.items() if now - fault[2] < self.FAULT_TIME}
+        # A module is quiet for long, or it did not have the time to be heard yet
+        quiet = [address for address in self.modules
+                 if now - max(self.seen.get(address, -math.inf), self.since) >= self.missing_after]
+        settled = now - self.since >= self.missing_after
+
+        faults = [fault[0] for _, fault in sorted(self.faults.items())]
+        missing = [self.name(address) for address in quiet]
+        currents = sorted(set(self.overcurrents.values())) + [
+            fault[0] for _, fault in sorted(self.faults.items()) if fault[1] == self.OVERCURRENT]
+        for topic, items in (("FAULTS", faults), ("MISSING", missing), ("OVERCURRENT", currents)):
+            if items or settled:
+                self.show("DIAGNOSTICS/" + topic, {
+                    "state": "ON" if items else "OFF", "count": len(items), "list": self.short(items)}, now)
+        problems = faults + [name + ": missing" for name in missing] + [
+            text + ": overcurrent" for text in sorted(set(self.overcurrents.values()))]
+        if problems or settled:
+            self.show("DIAGNOSTICS/PROBLEMS", {"text": self.short(problems) or "OK", "count": len(problems)}, now)
+        for address, module in self.modules.items():
+            if module.get("sensors") and (address in quiet or address in self.seen):
+                own = [fault[0] for (source, _), fault in sorted(self.faults.items()) if source == address]
+                self.show("MODULE/" + address, {
+                    "fault": "ON" if own else "OFF", "connected": "OFF" if address in quiet else "ON",
+                    "list": self.short(own)}, now)
+
+    @staticmethod
+    def short(items):
+        text = "; ".join(items)
+        return text if len(text) <= 250 else text[:247] + "..."     # Home Assistant allows 255
+
+    def show(self, topic, payload, now):
+        if self.sent.get(topic) != payload:
+            self.sent[topic] = payload
+            self.publish(topic, payload, now, event=True)
+
+
 class SteppedTarget:
     """The temperature the user wants from a floor that only has fixed steps.
 
@@ -584,6 +730,7 @@ class Engine:
             self.on("GENERIC_INDICATOR_COMMAND", self.panel)
         if "transfer_switch" in config:
             self.on(config["transfer_switch"]["dgn"], self.transfer_switch)
+        self.diagnostics = Diagnostics(config, self.on, self.publish) if "diagnostics" in config else None
 
     def on(self, dgn, handler):
         self.handlers.setdefault(dgn, []).append(handler)
@@ -668,6 +815,8 @@ class Engine:
             self.follow(self.config["shades"]["topic"].format(instance=instance), shade, now)
         if any(now - seen >= self.timeout for seen, _ in self.sources.values()):
             self.publish_source(now)
+        if self.diagnostics is not None:
+            self.diagnostics.poll(now, self.publisher.heard)
         self.publisher.poll(now)
 
     def publish(self, topic, payload, now, base=None, **limits):
@@ -1428,7 +1577,29 @@ class Discovery:
             for words in group.get("repeat", [{}]):
                 for item in group["list"]:
                     self.plain(self.fill(item, words))
+        if "diagnostics" in self.config:
+            self.diagnostics()
         return self.found
+
+    def diagnostics(self):
+        def problem(item, default_id, topic, field, device_class="problem", **extra):
+            state = self.state(topic)
+            self.add("binary_sensor", item, default_id, dict({
+                "state_topic": state, "value_template": "{{ value_json['" + field + "'] }}",
+                "json_attributes_topic": state, "device_class": device_class}, **extra))
+
+        for name, topic in (("Device Fault", "FAULTS"), ("Device Missing", "MISSING"),
+                            ("Load Overcurrent", "OVERCURRENT")):
+            problem({"name": name}, "diagnostics-" + topic.lower(), "DIAGNOSTICS/" + topic, "state")
+        self.add("sensor", {"name": "Active Problems", "icon": "mdi:alert-circle-outline"}, "diagnostics-problems", {
+            "state_topic": self.state("DIAGNOSTICS/PROBLEMS"), "value_template": "{{ value_json['text'] }}"})
+        for address, module in self.config["diagnostics"]["modules"].items():
+            if module.get("sensors"):
+                for name, field, device_class in (("Fault", "fault", "problem"),
+                                                  ("Connection", "connected", "connectivity")):
+                    problem({"name": "{} {}".format(module["name"], name), "device": module.get("device")},
+                            "module-{}-{}".format(address, name.lower()), "MODULE/" + address, field,
+                            device_class, entity_category="diagnostic")
 
     @staticmethod
     def named(items):

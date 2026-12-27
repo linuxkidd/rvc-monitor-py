@@ -93,19 +93,6 @@ status:
       reactive power: {field: reactive power, na: 0, wrap_below: -16000, wrap_add: 32000}
     min_interval: 5
 
-  - {dgn: INVERTER_AC_STATUS_1, topic: "INVERTER_AC_STATUS_1/{instance}", pass: true, min_interval: 5,
-     na_zero: &ac [frequency, real power, rms current, rms voltage, dc voltage, dc amperage]}
-  - {dgn: INVERTER_STATUS, topic: "INVERTER_STATUS/{instance}", pass: true, min_interval: 5}
-  - {dgn: INVERTER_DC_STATUS, topic: "INVERTER_DC_STATUS/{instance}", pass: true, min_interval: 5,
-     na_zero: *ac}
-  - {dgn: CHARGER_AC_STATUS_1, topic: "CHARGER_AC_STATUS_1/{instance}", pass: true, min_interval: 5,
-     na_zero: *ac}
-  - dgn: CHARGER_STATUS
-    topic: CHARGER_STATUS/{instance}
-    pass: true
-    min_interval: 5
-    na_zero: [charge current, charge current percent of maximum, charge voltage, charger temperature F]
-
   - dgn: THERMOSTAT_AMBIENT_STATUS
     topic: THERMISTOR_TEMP/{target}
     instances: {2: Front, 3: Mid, 4: Rear, 6: Wet Bay, 7: Generator Bay}
@@ -151,6 +138,41 @@ status:
      pass: true, deadband: 0.5, min_interval: 5}
   - {dgn: CIRCULATION_PUMP_STATUS, topic: "CIRCULATION_PUMP_STATUS/{instance}", base: RVC, instances: [1],
      pass: true, deadband: 0.5, min_interval: 5}
+
+# The modules on the RV-C network, by source address. Each reports its health
+# every second. Home Assistant gets one sensor for all faults, one for modules
+# that went silent (after missing_after seconds) and one for overcurrents.
+# sensors: true adds the fault and the connection of this module to its device.
+# ignore: faults that are not a problem, with the code that the sensor shows.
+diagnostics:
+  missing_after: 30
+  modules:
+    # There is no propane on board, so the LPG sensor is an open circuit
+    "48": {name: Tank Monitor, sensors: true, ignore: [73-3-8-5]}
+    "89": {name: Transfer Switch, device: ATS, sensors: true}
+    "8A": {}
+    "8B": {name: AquaHot Controller, device: AquaHot, sensors: true}
+    "8C": {name: Shade Controller 8C}
+    "8D": {name: Load Controller 8D}
+    "8E": {name: Shade Controller 8E}
+    "8F": {name: Load Controller 8F}
+    "90": {name: Climate Controller, sensors: true}
+    "91": {}
+    "92": {}
+    "93": {name: Main Controller, sensors: true}
+    "94": {name: Rear Air Conditioner, device: Rear Zone, sensors: true}
+    "95": {}
+    "96": {}
+    "97": {name: AC Load Controller}
+    "98": {}
+    "99": {}
+    "9A": {}
+    "9B": {}
+    "9C": {name: Front Air Conditioner, device: Front Zone, sensors: true}
+    "9D": {name: Mid Air Conditioner, device: Mid Zone, sensors: true}
+    "9E": {}
+    "9F": {}
+    "B8": {}
 
 # Every load that no device below uses gets its level published here
 loads:
@@ -380,6 +402,9 @@ entities:
          topic: BATTERY_MERGE, extra: {payload_on: 1, payload_off: 0}}
       - {component: sensor, id: housebattery, name: House Battery, icon: "mdi:battery",
          topic: BATTERY_VOLTS/House, kind: voltage}
+      # Follows the house battery closely: probably the same one, measured at another point
+      - {component: sensor, id: housebattery2, name: House 2 Battery, icon: "mdi:battery",
+         topic: BATTERY_VOLTS/House2, kind: voltage}
       - {component: sensor, id: chassisbattery, name: Chassis Battery, icon: "mdi:battery",
          topic: BATTERY_VOLTS/Chassis, kind: voltage}
       - {component: binary_sensor, id: parkbrake, name: Park Brake, device: Chassis,
@@ -476,50 +501,6 @@ entities:
       - {component: binary_sensor, id: "{id}groundcurrent{n}", name: "Leg {n} Ground Current", device: "{source}",
          topic: "ATS_AC_STATUS_1/{source}/input/{leg}", field: fault ground current, extra: *fault}
 
-  # Inverter and charger
-  - list:
-      - {component: sensor, id: inverteroutputvoltage, name: Output AC Voltage, device: Magnum MS2818,
-         icon: "mdi:sine-wave", topic: INVERTER_AC_STATUS_1/1, kind: voltage,
-         field: rms voltage}
-      - {component: sensor, id: inverteroutputcurrent, name: Output AC Current, device: Magnum MS2818,
-         icon: "mdi:current-ac", topic: INVERTER_AC_STATUS_1/1, kind: current,
-         field: rms current}
-      - {component: sensor, id: inverteroutputfrequency, name: Output AC Frequency, device: Magnum MS2818,
-         icon: "mdi:sine-wave", topic: INVERTER_AC_STATUS_1/1, kind: frequency,
-         field: frequency}
-      - {component: sensor, id: inverterdcvoltage, name: Inverter DC Voltage, device: Magnum MS2818,
-         icon: "mdi:current-dc", topic: INVERTER_DC_STATUS/1, kind: voltage,
-         field: dc voltage}
-      - {component: sensor, id: inverterdccurrent, name: Inverter DC Current, device: Magnum MS2818,
-         icon: "mdi:current-dc", topic: INVERTER_DC_STATUS/1, kind: current,
-         field: dc amperage}
-      - {component: sensor, id: inverterstatus, name: Inverter Status, device: Magnum MS2818,
-         icon: "mdi:list-status", topic: INVERTER_STATUS/1,
-         field: status definition}
-      - {component: sensor, id: chargerinputvoltage, name: Input AC Voltage, device: Magnum MS2818,
-         icon: "mdi:sine-wave", topic: CHARGER_AC_STATUS_1/1, kind: voltage,
-         field: rms voltage}
-      - {component: sensor, id: chargerinputcurrent, name: Input AC Current, device: Magnum MS2818,
-         icon: "mdi:current-ac", topic: CHARGER_AC_STATUS_1/1, kind: current,
-         field: rms current}
-      - {component: sensor, id: chargerinputfrequency, name: Input AC Frequency, device: Magnum MS2818,
-         icon: "mdi:sine-wave", topic: CHARGER_AC_STATUS_1/1, kind: frequency,
-         field: frequency}
-      - {component: sensor, id: chargerstatus, name: Charger State, device: Magnum MS2818,
-         icon: "mdi:list-status", topic: CHARGER_STATUS/1,
-         field: operating state definition}
-      - {component: sensor, id: chargerdcchargevoltage, name: Charging Voltage, device: Magnum MS2818,
-         icon: "mdi:current-dc", topic: CHARGER_STATUS/1, kind: voltage,
-         field: charge voltage}
-      - {component: sensor, id: chargerdcchargecurrent, name: Charging Current, device: Magnum MS2818,
-         icon: "mdi:current-dc", topic: CHARGER_STATUS/1, kind: current,
-         field: charge current}
-      - {component: sensor, id: chargerdcchargepower, name: Charging Power, device: Magnum MS2818,
-         icon: "mdi:current-dc", topic: CHARGER_STATUS/1, kind: power,
-         extra:
-           {value_template: "{{ ((value_json['charge current'] | float) *
-             (value_json['charge voltage'] | float)) | round(1) }}"}}
-
   # AquaHot
   - list:
       - {component: binary_sensor, id: digital-input-1, name: Diesel AquaHot Operational, device: AquaHot,
@@ -539,8 +520,8 @@ entities:
       - {component: binary_sensor, id: aquahotelectricelement, name: Electric Element, device: AquaHot,
          icon: "mdi:heat-wave", topic: WATERHEATER_STATUS_2/1, base: RVC,
          extra:
-           {value_template: "{% if (value_json['electric high element temperature status'] | float) > 0
-             %}ON{% else %}OFF{% endif %}"}}
+           {value_template: "{{ 'ON' if 1 in [value_json['output status electric low'] | int(0),
+             value_json['output status electric high'] | int(0)] else 'OFF' }}"}}
       - {component: binary_sensor, id: aquahotthermostatdemand, name: Thermostat Demand, device: AquaHot,
          icon: "mdi:heat-wave", topic: WATERHEATER_STATUS/1, base: RVC,
          extra:
@@ -551,6 +532,27 @@ entities:
       - {component: sensor, id: aquahotmode, name: Mode, device: AquaHot,
          icon: "mdi:list-status", topic: WATERHEATER_STATUS/1, base: RVC,
          field: operating modes definition}
+
+  - repeat:
+      - {id: lowcoolant, name: Low Coolant, dgn: WATERHEATER_STATUS_2, field: coolant level warning}
+      - {id: dcfailure, name: 12 V Power Failure, dgn: WATERHEATER_STATUS, field: dc power failure status}
+      - {id: dcwarning, name: 12 V Power Low, dgn: WATERHEATER_STATUS, field: dc power warning status}
+      - {id: pumpovercurrent, name: Pump Overcurrent, dgn: CIRCULATION_PUMP_STATUS, field: pump overcurrent status}
+      - {id: pumptemperature, name: Pump Overheating, dgn: CIRCULATION_PUMP_STATUS, field: pump temperature status}
+      - {id: burnerovercurrent, name: Burner Overcurrent, dgn: WATERHEATER_STATUS_2, field: burner overcurrent status}
+      - {id: burnertemperature, name: Burner Overheating, dgn: WATERHEATER_STATUS_2, field: burner temperature status}
+      - {id: lowelementovercurrent, name: Low Element Overcurrent, dgn: WATERHEATER_STATUS_2,
+         field: electric low element overcurrent status}
+      - {id: lowelementtemperature, name: Low Element Overheating, dgn: WATERHEATER_STATUS_2,
+         field: electric low element temperature status}
+      - {id: highelementovercurrent, name: High Element Overcurrent, dgn: WATERHEATER_STATUS_2,
+         field: electric high element overcurrent status}
+      - {id: highelementtemperature, name: High Element Overheating, dgn: WATERHEATER_STATUS_2,
+         field: electric high element temperature status}
+    list:
+      - {component: binary_sensor, id: "aquahot{id}", name: "{name}", device: AquaHot, topic: "{dgn}/1", base: RVC,
+         extra: {device_class: problem, entity_category: diagnostic,
+                 value_template: "{{ 'ON' if value_json['{field}'] | int(0) == 1 else 'OFF' }}"}}
 
   # Climate zones
   - repeat: [{zone: Front, id: front, n: 2}, {zone: Mid, id: mid, n: 3}, {zone: Rear, id: rear, n: 4}]

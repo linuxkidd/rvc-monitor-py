@@ -116,6 +116,10 @@ like that, list the light under `auto_off` in the coach file and add `--commands
 again after 0.6 seconds, or put back to its earlier level when it was on already. This is optional, and lights
 that you switch on yourself stay on.
 
+A `diagnostics` section lists the modules of the coach by source address. Home Assistant then shows the faults
+that they report, modules that stopped sending, and overcurrents. Many load controllers do not report
+overcurrents, so no alarm does not prove that there is none.
+
 Contributions of definition files for other coaches are welcome.
 
 ## Upgrading from earlier versions

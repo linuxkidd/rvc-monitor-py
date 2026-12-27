@@ -637,6 +637,7 @@ def test_every_state_topic_is_published(coach):
     patterns += ["CP/WINDOW_SHADE/({})(/POSITION)?".format("|".join(map(str, config["shades"]["instances"]))),
                  "CP/PANEL/({})".format("|".join(map(str, config["panels"]["groups"]))),
                  "CP/" + config["transfer_switch"]["topic"]]
+    patterns += ["CP/DIAGNOSTICS/(FAULTS|MISSING|OVERCURRENT|PROBLEMS)", "CP/MODULE/[0-9A-F]{2}"]
     plain = [n for n in range(256) if coach.engine.plain_load(n)]
     patterns.append("CP/DC_DIMMER_STATUS_3/({})".format("|".join(map(str, plain))))
     for topic, e in discover(coach).items():
@@ -698,7 +699,7 @@ def test_discovery_and_availability(coach):
     service.on_target(service.target, None, {}, 0)
     service.publish_discovery(coach.now)
     sent = coach.take()
-    assert len(sent) == 192 and all(t.startswith("homeassistant/") for t, _ in sent)
+    assert len(sent) == 211 and all(t.startswith("homeassistant/") for t, _ in sent)
     coach.load(1, 0)
     coach.take()
     service.publish_discovery(coach.now)
@@ -713,7 +714,7 @@ def test_discovery_and_availability(coach):
     assert coach.take() == [(status, "online")]
     service.on_target(service.target, None, {}, 0)      # the broker may have lost everything
     service.publish_discovery(coach.now)
-    assert len(coach.take()) == 193
+    assert len(coach.take()) == 212
 
 
 def test_dead_bus_at_the_start_is_offline(coach):
@@ -1406,7 +1407,7 @@ def test_service(coach, capsys):
     service = rvc2ha.Service(coach.engine, source, target, clock=lambda: coach.now)
     source.on_connect(source, None, {}, 0)
     topics = [t for t, _ in source.calls[0][1]]
-    assert "RVC/DC_DIMMER_STATUS_3/#" in topics and "RVC/DM_1/#" not in topics
+    assert "RVC/DC_DIMMER_STATUS_3/#" in topics and "RVC/TERMINAL/#" not in topics
     target.on_connect(target, None, {}, 0)
     commands = [("subscribe", "CPCOMMAND/#")]
     assert target.calls == commands + [("subscribe", "CP/#")]
@@ -1426,3 +1427,145 @@ def test_service(coach, capsys):
     coach.engine.poll(coach.now)
     assert target.calls[2:] == commands
     assert dict(coach.take()) == {"CP/DC_DIMMER_STATUS_3/1": "100", "CP/DC_DIMMER_STATUS_3/2": "40"}
+
+
+# Diagnostics
+
+HEALTHY = "0584FFFFFFFFFFFF"
+
+
+class Modules:
+    """All modules of the coach, which send their health every second."""
+
+    def __init__(self, coach):
+        self.coach = coach
+        self.health = {address: [HEALTHY] for address in coach.config["diagnostics"]["modules"]}
+
+    def run(self, seconds):
+        for _ in range(seconds):
+            for address, messages in self.health.items():
+                for data in messages:
+                    message = self.coach.decoder.decode("1FECA", bytes.fromhex(data))
+                    self.coach.engine.feed("DM_1", dict(message, srcAD=address), self.coach.now)
+            self.coach.wait(1)
+
+    def shown(self, topic):
+        found = [json.loads(p) for t, p in self.coach.take() if t == "CP/" + topic]
+        return found[-1] if found else None
+
+
+@pytest.fixture
+def modules(coach):
+    return Modules(coach)
+
+
+def test_no_problems(modules, coach):
+    modules.run(35)
+    sent = {t: json.loads(p) for t, p in coach.take() if t.startswith(("CP/DIAG", "CP/MODULE"))}
+    for topic in ("FAULTS", "MISSING", "OVERCURRENT"):
+        assert sent.pop("CP/DIAGNOSTICS/" + topic) == {"state": "OFF", "count": 0, "list": ""}
+    assert sent.pop("CP/DIAGNOSTICS/PROBLEMS") == {"text": "OK", "count": 0}
+    assert len(sent) == 8 and all(m == {"fault": "OFF", "connected": "ON", "list": ""} for m in sent.values())
+
+
+def test_missing_propane_sensor_is_ignored(modules):
+    """What the tank monitor really sends: one healthy function, and the LPG sensor with an open circuit."""
+    modules.health["48"] = ["0548FFFFFFFF0000", "4549010305FFFF00"]
+    modules.run(35)
+    assert modules.shown("DIAGNOSTICS/FAULTS")["state"] == "OFF"
+
+
+def test_fault_appears_and_ends(modules, coach):
+    modules.run(35)
+    coach.take()
+    modules.health["8B"] = [HEALTHY, "1565000805FFFFFF"]
+    modules.run(2)
+    sent = {t: json.loads(p) for t, p in coach.take() if t.startswith(("CP/DIAG", "CP/MODULE"))}
+    text = "AquaHot Controller: open circuit or low current (101-0-64-5)"
+    assert sent["CP/DIAGNOSTICS/FAULTS"] == {"state": "ON", "count": 1, "list": text}
+    assert sent["CP/MODULE/8B"] == {"fault": "ON", "connected": "ON", "list": text}
+    assert sent["CP/DIAGNOSTICS/PROBLEMS"]["text"] == text
+    assert "CP/MODULE/89" not in sent and "CP/DIAGNOSTICS/OVERCURRENT" not in sent
+    modules.health["8B"] = [HEALTHY]
+    modules.run(10)
+    assert modules.shown("MODULE/8B") is None           # it may be repeated every 5 s only
+    modules.run(10)
+    assert modules.shown("MODULE/8B")["fault"] == "OFF"
+
+
+def test_fault_code_of_an_instance_and_overcurrent(modules, coach):
+    modules.health["8D"] = ["4584010446FFFFFF"]         # red lamp, instance 4, point 10, failure 6
+    modules.run(1)
+    sent = {t: json.loads(p) for t, p in coach.take() if t.startswith("CP/DIAG")}
+    text = "Load Controller 8D: grounded circuit or overcurrent (132-4-10-6)"
+    assert sent["CP/DIAGNOSTICS/FAULTS"]["list"] == sent["CP/DIAGNOSTICS/OVERCURRENT"]["list"] == text
+
+
+def test_missing_module(modules, coach):
+    modules.run(35)
+    coach.take()
+    del modules.health["89"], modules.health["9A"]
+    modules.run(28)
+    assert modules.shown("DIAGNOSTICS/MISSING")["state"] == "OFF"       # only the repetition
+    modules.run(4)
+    sent = {t: json.loads(p) for t, p in coach.take() if t.startswith(("CP/DIAG", "CP/MODULE"))}
+    assert sent["CP/DIAGNOSTICS/MISSING"] == {"state": "ON", "count": 2, "list": "Transfer Switch; Module 9A"}
+    assert sent["CP/MODULE/89"]["connected"] == "OFF"
+    modules.health["89"] = modules.health["9A"] = [HEALTHY]
+    modules.run(1)
+    assert modules.shown("DIAGNOSTICS/MISSING")["state"] == "OFF"
+
+
+def test_nothing_is_missing_when_the_sender_is_not_known(coach):
+    for _ in range(60):
+        coach.can("1FECA", HEALTHY)
+        coach.wait(1)
+    assert not coach.take()
+
+
+def test_silent_bus_does_not_make_every_module_missing(modules, coach):
+    modules.run(35)
+    coach.take()
+    coach.wait(300)                                     # rvc2mqtt was stopped
+    modules.run(20)
+    assert not [p for t, p in coach.take() if '"connected":"OFF"' in p.replace(" ", "") or "MISSING" in t and "ON" in p]
+
+
+def test_overcurrent_of_a_load_and_a_pump(modules, coach):
+    modules.run(35)
+    coach.take()
+    coach.can("1FEDA", "017CC8F4FF0104FF")              # load 1: overcurrent 01
+    coach.can("1FE97", "0101010000000000")
+    coach.wait(1)
+    assert modules.shown("DIAGNOSTICS/OVERCURRENT") == {
+        "state": "ON", "count": 2, "list": "Main Main Ceiling; Pump 1"}
+    coach.can("1FEDA", "017CC8FCFF0104FF")              # not supported
+    coach.can("1FE97", "0101000000000000")
+    coach.wait(1)
+    assert modules.shown("DIAGNOSTICS/OVERCURRENT")["state"] == "OFF"
+
+
+def test_long_list_fits_in_home_assistant(modules):
+    for address in modules.health:
+        modules.health[address] = ["1565000805FFFFFF"]
+    modules.run(2)
+    shown = modules.shown("DIAGNOSTICS/PROBLEMS")
+    assert shown["count"] == 25 and len(shown["text"]) <= 255
+
+
+def test_diagnostic_entities(coach):
+    fault, unified = entity(coach, "binary_sensor/coachproxy/module-8B-fault"), \
+        entity(coach, "binary_sensor/coachproxy/diagnostics-faults")
+    assert fault["device"]["name"] == "AquaHot" and fault["state_topic"] == "CP/MODULE/8B"
+    assert unified["device"]["name"] == "CoachProxy" and unified["json_attributes_topic"] == "CP/DIAGNOSTICS/FAULTS"
+
+
+@pytest.mark.parametrize("change, message", [
+    (lambda m: m.update({89: {}}), "hex"), (lambda m: m.update({"8b": {}}), "hex"),
+    (lambda m: m["8A"].update(sensors=True), "name"), (lambda m: m["48"].update(ignore=["x"]), "ignore"),
+    (lambda m: m["48"].update(colour=1), "colour")])
+def test_mistakes_in_diagnostics(change, message):
+    config = rvc2ha.load_config(TIFFIN)
+    change(config["diagnostics"]["modules"])
+    with pytest.raises(rvc2ha.ConfigError, match=message):
+        rvc2ha.check_config(config)
