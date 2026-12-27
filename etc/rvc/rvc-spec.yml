@@ -18,7 +18,11 @@
 # a name from lower case to upper case, can have an impact on tools
 # that have been written to use the mqtt output generated from this
 # spec file.
-API_VERSION: 0
+API_VERSION: 1
+
+15FCE:
+  name: DC_DIMMER_STATUS_3
+  alias: 1FEDA
 
 17F00:
   name: GENERAL_RESET
@@ -51,12 +55,6 @@ API_VERSION: 0
       values:
         00: no action
         01: reset statistics
-
-17E00:
-  name: TERMINAL
-  parameters:
-    - byte: 0-7
-      type: ascii
 
 1FED8:
   name: GENERIC_CONFIGURATION_STATUS
@@ -443,14 +441,14 @@ API_VERSION: 0
       type: bit
       values:
         00: off
-        01: ac element is active
+        01: burner is lit
     - byte: 6
       bit: 4-5
       name: ac element status
       type: bit
       values:
-        00: no fault
-        01: open neutral fault detected
+        00: off
+        01: on
     - byte: 6
       bit: 6-7
       name: high temperature limit switch status
@@ -479,6 +477,13 @@ API_VERSION: 0
       values:
         00: dc power present
         01: dc power not present
+    - byte: 7
+      bit: 6-7
+      name: dc power warning status
+      type: bit
+      values:
+        00: dc power sufficient
+        01: dc power warning
 
 1FFF6:
   name: WATERHEATER_COMMAND
@@ -922,9 +927,352 @@ API_VERSION: 0
 
 1FFEE:
   name: LEVELING_CONTROL_COMMAND
+  parameters:
+    - byte: 0
+      name: operating mode
+      type: uint8
+      values:
+        0: inactive
+        1: raise all air springs active
+        2: dump all air springs active
+        3: store active
+        4: manual air leveling
+        5: automatic air leveling
+        6: start deploy kick-down jacks
+        7: manual hydraulic leveling
+        8: automatic hydraulic electric leveling active
+        9: kneel active front bags only
+        10: auto hitch height
+        11: abort function
+        12: careen left
+        13: careen right
+        14: squat
+        34: jack calibration mode
+        41: manual air leveling - four point
+        42: manual air leveling - biax mode
+        43: manual air leveling - 3 point mode
+        44: manual air leveling - multi point mode 5
+        51: automatic air leveling - four point
+        52: automatic air leveling - biax mode
+        53: automatic air leveling - 3 point mode
+        54: automatic air leveling - multi point mode 5
+        71: manual hydraulic electric leveling - four point
+        72: manual hydraulic electric leveling - biax mode
+        73: manual hydraulic electric leveling - 3 point mode
+        74: manual hydraulic electric leveling - multi point mode 5
+        81: automatic hydrualic electric leveling - four point
+        82: automatic hydrualic electric leveling - biax mode
+        83: automatic hydrualic electric leveling - 3 point mode
+        84: automatic hydrualic electric leveling - multi point mode 5
+    - byte: 1
+      bit: 0-1
+      type: uint2
+      name: retract dump left rear
+      values:
+        00: off
+        01: on
+    - byte: 1
+      bit: 2-3
+      type: uint2
+      name: extend fill left rear
+      values:
+        00: off
+        01: on
+    - byte: 1
+      bit: 4-5
+      type: uint2
+      name: retract dump right front
+      values:
+        00: off
+        01: on
+    - byte: 1
+      bit: 6-7
+      type: uint2
+      name: extend fill right front
+      values:
+        00: off
+        01: on
+    - byte: 2
+      bit: 0-1
+      type: uint2
+      name: retract dump right rear
+      values:
+        00: off
+        01: on
+    - byte: 2
+      bit: 2-3
+      type: uint2
+      name: extend fill right rear
+      values:
+        00: off
+        01: on
+    - byte: 2
+      bit: 4-5
+      type: uint2
+      name: retract dump left front
+      values:
+        00: off
+        01: on
+    - byte: 2
+      bit: 6-7
+      type: uint2
+      name: extend fill left front
+      values:
+        00: off
+        01: on
+    - byte: 3
+      bit: 0-1
+      type: uint2
+      name: retract dump left middle
+      values:
+        00: off
+        01: on
+    - byte: 3
+      bit: 2-3
+      type: uint2
+      name: extend fill left middle
+      values:
+        00: off
+        01: on
+    - byte: 3
+      bit: 4-5
+      type: uint2
+      name: retract dump right middle
+      values:
+        00: off
+        01: on
+    - byte: 3
+      bit: 6-7
+      type: uint2
+      name: extend fill right middle
+      values:
+        00: off
+        01: on
+    - byte: 4
+      bit: 0-1
+      type: uint2
+      name: jack retracting - tongue
+      values:
+        00: off
+        01: on
+    - byte: 4
+      bit: 2-3
+      type: uint2
+      name: jack extending - tongue
+      values:
+        00: off
+        01: on
 
 1FFED:
   name: LEVELING_CONTROL_STATUS
+  parameters:
+    - byte: 0
+      name: operating mode
+      type: uint8
+      values:
+        0: inactive
+        1: raise all air springs active
+        2: dump all air springs active
+        3: store active
+        4: manual air leveling
+        5: automatic air leveling
+        6: start deploy kick-down jacks
+        7: manual hydraulic leveling
+        8: automatic hydraulic electric leveling active
+        9: kneel active front bags only
+        10: auto hitch height
+        11: abort function
+        12: careen left
+        13: careen right
+        14: squat
+        34: jack calibration mode
+        41: manual air leveling - four point
+        42: manual air leveling - biax mode
+        43: manual air leveling - 3 point mode
+        44: manual air leveling - multi point mode 5
+        51: automatic air leveling - four point
+        52: automatic air leveling - biax mode
+        53: automatic air leveling - 3 point mode
+        54: automatic air leveling - multi point mode 5
+        71: manual hydraulic electric leveling - four point
+        72: manual hydraulic electric leveling - biax mode
+        73: manual hydraulic electric leveling - 3 point mode
+        74: manual hydraulic electric leveling - multi point mode 5
+        81: automatic hydrualic electric leveling - four point
+        82: automatic hydrualic electric leveling - biax mode
+        83: automatic hydrualic electric leveling - 3 point mode
+        84: automatic hydrualic electric leveling - multi point mode 5
+        99: ack clear jack error
+    - byte: 1
+      bit: 0-1
+      name: automatic jack stabilization status
+      type: uint2
+      value:
+        00: not in process
+        01: in process
+    - byte: 1
+      bit: 2-3
+      name: air leveling sleep mode
+      type: uint2
+      values:
+        00: active mode
+        01: sleep mode
+    - byte: 1
+      bit: 4-5
+      name: air re-leveling mode
+      type: uint2
+      values:
+        00: not active
+        01: active
+    - byte: 2
+      bit: 0-1
+      name: excessive slope initial warning
+      values:
+        00: clear
+        01: warn
+    - byte: 2
+      bit: 2-3
+      name: excessive slow final warning
+      type: unit2
+      values:
+        00: clear
+        01: warn
+    - byte: 2
+      bit: 4-5
+      name: leveling system master warning
+      type: uint2
+      values:
+        00: clear
+        01: warn
+    - byte: 3
+      bit: 0-1
+      type: uint2
+      name: retract dump left rear
+      values:
+        00: off
+        01: on
+    - byte: 3
+      bit: 2-3
+      type: uint2
+      name: extend fill left rear
+      values:
+        00: off
+        01: on
+    - byte: 3
+      bit: 4-5
+      type: uint2
+      name: retract dump right front
+      values:
+        00: off
+        01: on
+    - byte: 3
+      bit: 6-7
+      type: uint2
+      name: extend fill right front
+      values:
+        00: off
+        01: on
+    - byte: 4
+      bit: 0-1
+      type: uint2
+      name: retract dump right rear
+      values:
+        00: off
+        01: on
+    - byte: 4
+      bit: 2-3
+      type: uint2
+      name: extend fill right rear
+      values:
+        00: off
+        01: on
+    - byte: 4
+      bit: 4-5
+      type: uint2
+      name: retract dump left front
+      values:
+        00: off
+        01: on
+    - byte: 4
+      bit: 6-7
+      type: uint2
+      name: extend fill left front
+      values:
+        00: off
+        01: on
+    - byte: 5
+      bit: 0-1
+      type: uint2
+      name: retract dump left middle
+      values:
+        00: off
+        01: on
+    - byte: 5
+      bit: 2-3
+      type: uint2
+      name: extend fill left middle
+      values:
+        00: off
+        01: on
+    - byte: 5
+      bit: 4-5
+      type: uint2
+      name: retract dump right middle
+      values:
+        00: off
+        01: on
+    - byte: 5
+      bit: 6-7
+      type: uint2
+      name: extend fill right middle
+      values:
+        00: off
+        01: on
+    - byte: 6
+      bit: 0-1
+      type: uint2
+      name: jack retracting - tongue
+      values:
+        00: off
+        01: on
+    - byte: 6
+      bit: 2-3
+      type: uint2
+      name: jack extending - tongue
+      values:
+        00: off
+        01: on
+    - byte: 7
+      bit: 0-1
+      type: uint2
+      name: park brake
+      values:
+        00: may operate
+        01: may not operate
+    - byte: 7
+      bit: 2-3
+      type: uint2
+      name: ignition key
+      values:
+        00: may operate
+        01: may not operate
+    - byte: 7
+      bit: 4-5
+      type: uint2
+      name: low voltage
+      values:
+        00: may operate
+        01: may not operate
+    - byte: 7
+      bit: 6-7
+      type: uint2
+      name: other lockout
+      values:
+        00: may operate
+        01: may not operate
+
+
+
 
 1FFEC:
   name: LEVELING_JACK_STATUS
@@ -1165,11 +1513,11 @@ API_VERSION: 0
     - byte: 1-2
       name: charge voltage
       type: uint16
-      unit: v
+      unit: V
     - byte: 3-4
       name: charge current
       type: uint16
-      unit: a
+      unit: A
     - byte: 5
       name: charge current percent of maximum
       type: uint8
@@ -1224,7 +1572,7 @@ API_VERSION: 0
     - byte: 6-7
       name: start battery voltage
       type: uint16
-      unit: v
+      unit: V
 
 1FFDB:
   name: GENERATOR_STATUS_2
@@ -1260,7 +1608,7 @@ API_VERSION: 0
     - byte: 1
       name: engine coolant temperature
       type: uint8
-      unit: deg c
+      unit: Deg C
     - byte: 2
       name: engine oil pressure
       type: uint8
@@ -1288,9 +1636,32 @@ API_VERSION: 0
 
 1FFD9:
   name: GENERATOR_START_CONFIG_STATUS
+  parameters:
+    - byte: 0
+      name: generator type
+      type: uint8
+      values:
+        1: run crank inputs
+        2: crank glow stop inputs
+        3: preheat start input and prime stop input
+        4: single on off input
+    - byte: 1
+      name: generator pre crank time
+      type: uint8
+      unit: sec
+    - byte: 2
+      name: generator max crank time
+      type: uint8
+      unit: sec
+    - byte: 3
+      name: generator stop time
+      type: uint8
+      unit: sec
+
 
 1FFD8:
   name: GENERATOR_START_CONFIG_COMMAND
+  alias: 1FFD9
 
 1FFD7:
   name: INVERTER_AC_STATUS_1
@@ -1490,7 +1861,7 @@ API_VERSION: 0
     - byte: 1-2
       name: load sense power threshold
       type: uint16
-      unit: w
+      unit: W
     - byte: 3-4
       name: load sense interval
       type: uint16
@@ -1498,7 +1869,7 @@ API_VERSION: 0
     - byte: 5-6
       name: dc source shutdown voltage minimum
       type: uint16
-      unit: v
+      unit: V
     - byte: 7
       bit: 0-1
       name: inverter enable on startup
@@ -1530,15 +1901,15 @@ API_VERSION: 0
     - byte: 1-2
       name: dc source shutdown voltage maximum
       type: uint16
-      unit: v
+      unit: V
     - byte: 3-4
       name: dc source warning voltage minimum
       type: uint16
-      unit: v
+      unit: V
     - byte: 5-6
       name: dc source shutdown voltage maximum
       type: uint16
-      unit: v
+      unit: V
 
 1FECE:
   name: INVERTER_CONFIGURATION_STATUS_3
@@ -1568,7 +1939,7 @@ API_VERSION: 0
     - byte: 1-2
       name: load sense power threshold
       type: uint16
-      unit: w
+      unit: W
     - byte: 3-4
       name: load sense interval
       type: uint16
@@ -1576,7 +1947,7 @@ API_VERSION: 0
     - byte: 5-6
       name: dc source shutdown voltage minimum
       type: uint16
-      unit: v
+      unit: V
 
 1FFCF:
   name: INVERTER_CONFIGURATION_COMMAND_2
@@ -1587,15 +1958,15 @@ API_VERSION: 0
     - byte: 1-2
       name: dc source shutdown voltage maximum
       type: uint16
-      unit: v
+      unit: V
     - byte: 3-4
       name: dc source warning voltage minimum
       type: uint16
-      unit: v
+      unit: V
     - byte: 5-6
       name: dc source shutdown voltage maximum
       type: uint16
-      unit: v
+      unit: V
 
 1FECD:
   name: INVERTER_CONFIGURATION_COMMAND_3
@@ -1637,11 +2008,11 @@ API_VERSION: 0
     - byte: 1-2
       name: dc voltage
       type: uint16
-      unit: v
+      unit: V
     - byte: 3-4
       name: dc amperage
       type: uint16
-      unit: a
+      unit: A
 
 1FEBD:
   name: INVERTER_TEMPERATURE_STATUS
@@ -1652,11 +2023,11 @@ API_VERSION: 0
     - byte: 1-2
       name: fet temperature
       type: uint16
-      unit: deg c
+      unit: Deg C
     - byte: 3-4
       name: transformer temperature
       type: uint16
-      unit: deg c
+      unit: Deg C
 
 1FFCA:
   name: CHARGER_AC_STATUS_1
@@ -1775,11 +2146,11 @@ API_VERSION: 0
     - byte: 1-2
       name: charge voltage
       type: uint16
-      unit: v
+      unit: V
     - byte: 3-4
       name: charge current
       type: uint16
-      unit: a
+      unit: A
     - byte: 5
       name: charge current percent of maximum
       type: uint8
@@ -1870,11 +2241,11 @@ API_VERSION: 0
     - byte: 4-5
       name: battery bank size
       type: uint16
-      unit: ah
+      unit: Ah
     - byte: 6-7
       name: maximum charging current
       type: uint16
-      unit: a
+      unit: A
 
 1FFC5:
   name: CHARGER_COMMAND
@@ -1954,7 +2325,7 @@ API_VERSION: 0
     - byte: 4-5
       name: battery bank size
       type: uint16
-      unit: ah
+      unit: Ah
     - byte: 6
       bit: 0-3
       name: battery type
@@ -1967,7 +2338,7 @@ API_VERSION: 0
     - byte: 7
       name: maximum charging current
       type: uint8
-      unit: a
+      unit: A
 
 1FF96:
   name: CHARGER_CONFIGURATION_STATUS_2
@@ -1986,15 +2357,15 @@ API_VERSION: 0
     - byte: 3
       name: shore breaker size
       type: uint8
-      unit: a
+      unit: A
     - byte: 4
       name: default battery temperature
       type: uint8
-      unit: deg c
+      unit: Deg C
     - byte: 5-6
       name: recharge voltage
       type: uint16
-      unit: v
+      unit: V
 
 1FF95:
   name: CHARGER_CONFIGURATION_COMMAND_2
@@ -2009,15 +2380,15 @@ API_VERSION: 0
     - byte: 1-2
       name: bulk voltage
       type: uint16
-      unit: v
+      unit: V
     - byte: 3-4
       name: absorption voltage
       type: uint16
-      unit: v
+      unit: V
     - byte: 5-6
       name: float voltage
       type: uint16
-      unit: v
+      unit: V
     - byte: 7
       name: temperature compensation constant
       type: uint8
@@ -2077,7 +2448,7 @@ API_VERSION: 0
     - byte: 1-2
       name: equalization voltage
       type: uint16
-      unit: v
+      unit: V
     - byte: 3-4
       name: equalization time
       type: uint16
@@ -2662,6 +3033,30 @@ API_VERSION: 0
 
 1FFB8:
   name: DIGITAL_INPUT_STATUS
+  parameters:
+    - byte: 0
+      name: instance
+      type: uint8
+    - byte: 1
+      name: position
+      type: uint8
+      values:
+        0: off
+        1: on
+    - byte: 2
+      name: configuration
+      bit: 0-1
+      type: uint4
+      values:
+        0: conventional
+        1: momentary
+    - byte: 3
+      name: positions
+      type: uint8
+    - byte: 4
+      bit: 0-3
+      name: bank select
+      type: uint4
 
 1FED7:
   name: GENERIC_INDICATOR_STATUS
@@ -2746,9 +3141,141 @@ API_VERSION: 0
 
 1FEE0:
   name: DC_MOTOR_CONTROL_STATUS
+  parameters:
+    - byte: 0
+      name: instance
+      type: uint8
+    - byte: 1
+      name: group
+      type: uint8
+      unit: bitmap
+    - byte: 2
+      name: motor duty
+      type: uint8
+      unit: Pct
+    - byte: 3
+      bit: 0-1
+      name: lock status
+      type: bit2
+      values:
+        00: unlocked
+        01: locked
+        11: lock command not supported
+    - byte: 3
+      bit: 2-3
+      name: motor status
+      type: bit2
+      values:
+        00: inactive
+        01: active
+    - byte: 3
+      bit: 4-5
+      name: forward status
+      type: bit2
+      values:
+        00: inactive
+        01: active
+    - byte: 3
+      bit: 6-7
+      name: reverse status
+      type: bit2
+      values:
+        00: inactive
+        01: active
+    - byte: 4
+      name: duration
+      type: uint8
+    - byte: 5
+      name: last command
+      type: uint8
+      values:
+        4: stop
+        129: forward
+        65: reverse
+        133: toggle forward
+        69: toggle reverse
+        16: tilt
+        33: lock
+        34: unlock
+    - byte: 6
+      bit: 0-1
+      name: overcurrent status
+      type: bit2
+      values:
+        00: not in overcurrent
+        01: has drawn overcurrent
+        11: overcurrent status unavailable
+    - byte: 6
+      bit: 2-3
+      name: override status
+      type: bit2
+      values:
+        00: external override inactive
+        01: external override active
+        11: override status unavailable
+    - byte: 6
+      bit: 4-5
+      name: disable1 status
+      type: bit2
+      values:
+        00: inactive
+        01: active
+        11: not supported
+    - byte: 6
+      bit: 6-7
+      name: disable2 status
+      type: bit2
+      values:
+        00: inactive
+        01: active
+        11: not supported
+    - byte: 7
+      name: short duration
+      type: uint8
+      unit: ms
 
 1FEE1:
   name: DC_MOTOR_CONTROL_COMMAND
+  parameters:
+    - byte: 0
+      name: instance
+      type: uint8
+    - byte: 1
+      name: group
+      type: uint8
+      unit: bitmap
+    - byte: 2
+      name: motor duty
+      type: uint8
+      unit: Pct
+    - byte: 3
+      name: command
+      type: uint8
+      values:
+        4: stop
+        129: forward
+        65: reverse
+        133: toggle forward
+        69: toggle reverse
+        16: tilt
+        33: lock
+        34: unlock
+    - byte: 4
+      name: duration
+      type: uint8
+    - byte: 5
+      name: interlock
+      type: uint8
+      unit: bitmap
+    - byte: 6
+      name: unused
+      type: uint8
+    - byte: 7
+      name: short duration
+      type: uint8
+      unit: ms
+
+
 
 1FFB7:
   name: TANK_STATUS
@@ -2853,10 +3380,51 @@ API_VERSION: 0
 
 1FFB1:
   name: AUTOFILL_STATUS
+  parameters:
+    - byte: 0
+      bit: 0-1
+      name: autofill status
+      type: bit2
+      values:
+        00: autofill off
+        01: autofill on
+    - byte: 0
+      bit: 2-3
+      name: valve status
+      type: bit2
+      values:
+        00: valve closed
+        01: valve open
+    - byte: 0
+      bit: 4-7
+      name: last operation
+      type: bit4
+      values:
+        0000: still running
+        0001: successful fill
+        0010: fill timed out
+        0011: fill manually aborted
+        0100: fill aborted due to error
 
+ 
 1FFB0:
   name: AUTOFILL_COMMAND
-
+#  parameters:
+#    - byte: 0
+#      bit: 0-1
+#      name: autofill command
+#      type: bit2
+#      values:
+#        00: stop autofill
+#        01: start autofill
+#    - byte: 0
+#      bit: 2-3
+#      name: valve command
+#      type: bit2
+#      values:
+#        00: close valve
+#        01: open valve
+ 
 1FFAF:
   name: WASTEDUMP_STATUS
 
@@ -2864,6 +3432,37 @@ API_VERSION: 0
   name: WASTEDUMP_COMMAND
 
 1FFAD:
+  name: ATS_AC_STATUS_1
+  alias: Z0000
+  parameters:
+    - byte: 0
+      bit: 0-2
+      name: instance
+      type: uint3
+    - byte: 0
+      bit: 3
+      name: input output type
+      type: bit1
+      values:
+        0: input
+        1: output
+    - byte: 0
+      bit: 4-6
+      name: source
+      type: bit3
+      values:
+        000: primary
+        001: secondary
+        111: invalid
+    - byte: 0
+      bit: 7
+      name: leg
+      type: bit1
+      values:
+        0: 1
+        1: 2
+
+1FF5A:
   name: ATS_AC_STATUS_1
   alias: Z0000
   parameters:
@@ -2956,6 +3555,37 @@ API_VERSION: 0
         0: 1
         1: 2
 
+1FF56:
+  name: ATS_AC_STATUS_2
+  alias: Z0001
+  parameters:
+    - byte: 0
+      bit: 0-2
+      name: instance
+      type: uint3
+    - byte: 0
+      bit: 3
+      name: input output type
+      type: bit1
+      values:
+        0: input
+        1: output
+    - byte: 0
+      bit: 4-6
+      name: source
+      type: bit3
+      values:
+        000: primary
+        001: secondary
+        111: invalid
+    - byte: 0
+      bit: 7
+      name: leg
+      type: bit1
+      values:
+        0: 1
+        1: 2
+
 1FF85:
   name: ATS_AC_STATUS_4
   alias: Z0003
@@ -3005,9 +3635,37 @@ API_VERSION: 0
 
 1FFAA:
   name: ATS_STATUS
+  parameters:
+    - byte: 0
+      name: instance
+      type: uint8
+    - byte: 1
+      name: source in use
+      type: uint8
+    - byte: 2
+      bit: 0-1
+      name: mode
+      type: uint2
+      values:
+        0: automatic
+        1: manual
 
 1FFA9:
   name: ATS_COMMAND
+  parameters:
+    - byte: 0
+      name: instance
+      type: uint8
+    - byte: 1
+      name: source to use
+      type: uint8
+    - byte: 2
+      bit: 0-1
+      name: mode
+      type: uint2
+      values:
+        0: automatic
+        1: manual
 
 1FFA5:
   name: WEATHER_STATUS_1
@@ -3071,6 +3729,43 @@ API_VERSION: 0
 
 1FEED:
   name: TIRE_PRESSURE_CONFIGURATION_STATUS
+  parameters:
+    - byte: 0
+      bit: 0-3
+      name: reserved
+      type: uint4
+    - byte: 1
+      bit: 4-7
+      name: axle
+      type: uint4
+      values:
+        0: steer axle
+        1: drive axle
+        2: tag axle
+        3: tow axle 1
+        4: tow axle 2
+        5: tow axle 3
+        6: tow axle 4
+        7: tow axle 5
+        8: tow axle 6
+        9: tow axle 7
+        10: tow axle 8
+        11: tow axle 9
+        12: tow axle 10
+        13: tow axle 11
+    - byte: 1-2
+      name: extreme low tire pressure
+      type: uint16
+      unit: kPa
+    - byte: 3-4
+      name: low tire pressure
+      type: uint16
+      unit: kPa
+    - byte: 5-6
+      name: slow leak threshold
+      type: uint16
+      unit: kPa
+
 
 1FEEC:
   name: TIRE_PRESSURE_CONFIGURATION_COMMAND
@@ -3263,6 +3958,31 @@ API_VERSION: 0
 1FEB0:
   name: SOLAR_CONTROLLER_CONFIGURATION_COMMAND
 
+1FEA3:
+  name: CHARGER_STATUS_2
+  parameters:
+    - byte: 0
+      name: instance
+      type: uint8
+    - byte: 1
+      name: dc source instance
+      type: uint8
+    - byte: 2
+      name: charger priority
+      type: uint8
+    - byte: 3-4
+      name: charging voltage
+      type: uint16
+      unit: V
+    - byte: 5-6
+      name: charging current
+      type: uint16
+      unit: A
+    - byte: 7
+      name: charger temperature
+      type: uint8
+      unit: Deg C
+
 1FEAF:
   name: SOLAR_EQUALIZATION_STATUS
 
@@ -3319,8 +4039,216 @@ API_VERSION: 0
       name: bank select
       type: uint4
 
+1FE99:
+  name: WATERHEATER_STATUS_2
+  parameters:
+    - byte: 0
+      name: instance
+      type: uint8
+    - byte: 1
+      bit: 0-3
+      name: electric element level
+      type: uint4
+    - byte: 1
+      bit: 4-7
+      name: max electric element level
+      type: uint4
+    - byte: 2
+      bit: 0-3
+      name: engine preheat
+      type: uint4
+      values:
+        0: off
+        1: on
+        5: test
+    - byte: 2
+      bit: 4-5
+      name: coolant level warning
+      type: uint2
+      values:
+        0: ok
+        1: warning
+    - byte: 2
+      bit: 6-7
+      name: hot water priority
+      type: uint2
+      values:
+        0: domestic water priority
+        1: heating priority
+    - byte: 3
+      bit: 0-1
+      name: output status burner
+      type: uint2
+      values:
+        0: off
+        1: on
+    - byte: 3
+      bit: 2-3
+      name: output status burner indicator
+      type: uint2
+      values:
+        0: off
+        1: on
+    - byte: 3
+      bit: 4-5
+      name: output status electric low
+      type: uint2
+      values:
+        0: off
+        1: on
+    - byte: 3
+      bit: 6-7
+      name: output status electric high
+      type: uint2
+      values:
+        0: off
+        1: on
+    - byte: 4
+      bit: 0-1
+      name: burner overcurrent status
+      type: uint2
+      values:
+        0: ok
+        1: overcurrent
+    - byte: 4
+      bit: 2-3
+      name: burner undercurrent status
+      type: uint2
+      values:
+        0: ok
+        1: undercurrent
+    - byte: 4
+      bit: 4-5
+      name: burner temperature status
+      type: uint2
+      values:
+        0: normal
+        1: warning
+    - byte: 4
+      bit: 6-7
+      name: burner input status
+      type: uint2
+      values:
+        0: off
+        1: on
+    - byte: 5
+      bit: 0-1
+      name: burner indicator overcurrent status
+      type: uint2
+      values:
+        0: ok
+        1: overcurrent
+    - byte: 5
+      bit: 2-3
+      name: burner indicator undercurrent status
+      type: uint2
+      values:
+        0: ok
+        1: undercurrent
+    - byte: 5
+      bit: 4-5
+      name: burner indicator temperature status
+      type: uint2
+      values:
+        0: normal
+        1: temperature warning
+    - byte: 6
+      bit: 0-1
+      name: electric low element overcurrent status
+      type: uint2
+      values:
+        0: ok
+        1: overcurrent
+    - byte: 6
+      bit: 2-3
+      name: electric low element undercurrent status
+      type: uint2
+      values:
+        0: ok
+        1: undercurrent
+    - byte: 6
+      bit: 4-5
+      name: electric low element temperature status
+      type: uint2
+      values:
+        0: normal
+        1: warning
+    - byte: 6
+      bit: 6-7
+      name: electric low element input status
+      type: uint2
+      values:
+        0: off
+        1: on
+    - byte: 7
+      bit: 0-1
+      name: electric high element overcurrent status
+      type: uint2
+      values:
+        0: ok
+        1: overcurrent
+    - byte: 7
+      bit: 2-3
+      name: electric high element undercurrent status
+      type: uint2
+      values:
+        0: ok
+        1: undercurrent
+    - byte: 7
+      bit: 4-5
+      name: electric high element temperature status
+      type: uint2
+      values:
+        0: normal
+        1: warning
+    - byte: 7
+      bit: 6-7
+      name: electric high element input status
+      type: uint2
+      values:
+        0: off
+        1: on
+
+
 1FE98:
-  name: WATERHEATER_COMMAND2
+  name: WATERHEATER_COMMAND_2
+  parameters:
+    - byte: 0
+      name: instance
+      type: uint8
+    - byte: 1
+      bit: 0-3
+      name: engine pre-heat
+      type: uint4
+      values:
+        0: off
+        1: on
+        5: test
+    - byte: 2
+      name: command
+      type: uint8
+      values:
+        0: electric low enable
+        1: electric low disable
+        2: electric low toggle
+        3: electric high enable
+        4: electric high disable
+        5: electric high toggle
+        6: burner enable
+        7: burner disable
+        8: burner toggle
+        9: electric cycle low high off
+        10: electric cycle high low off
+        11: electric low test toggle
+        12: electric high test toggle
+        13: burner test toggle
+    - byte: 3
+      bit: 0-1
+      name: hot water priority
+      type: uint2
+      values:
+        0: domestic water priority
+        1: heating priority
 
 1FE97:
   name: CIRCULATION_PUMP_STATUS
@@ -3374,10 +4302,235 @@ API_VERSION: 0
         0000: off (end of test)
         0101: test (forced on)
 
+1FE81:
+  name: SOLAR_CONTROLLER_STATUS_6
+  parameters:
+    - byte: 0
+      name: instance
+      type: uint8
+    - byte: 1-2
+      name: total number of operating days
+      type: uint16
+      unit: days
+    - byte: 3-4
+      name: solar charge controller measured temperature
+      type: uint16
+      unit: Deg C
+
+'1E210':
+  name: DIGITAL_INPUT_STATUS
+  alias: 1FFB8
+  comment: Spyder or Tiffin alias
+
+17EXX:
+  name: TERMINAL
+  parameters:
+    - byte: 0-7
+      name: text
+      type: ascii
+
+16FXX:
+  name: DC_COMPONENT_DRIVER_STATUS_1
+  parameters:
+    - byte: 0
+      name: instance
+      type: uint8
+    - byte: 1
+      name: driver index
+      type: uint8
+    - byte: 2-3
+      name: voltage
+      type: uint16
+      unit: V
+    - byte: 4-5
+      name: current
+      type: uint16
+      unit: A
+    - byte: 6
+      bit: 0-1
+      name: output status
+      unit: bit
+      values:
+        00: off
+        01: on
+    - byte: 6
+      bit: 2-3
+      name: desired status
+      unit: bit
+      values:
+        00: off
+        01: on
+    - byte: 6
+      bit: 4-5
+      name: shutdown status
+      unit: bit
+      values:
+        00: ok
+        01: disabled
+    - byte: 6
+      bit: 6-7
+      name: reset type
+      unit: bit
+      values:
+        00: manual
+        01: automatic
+    - byte: 7
+      name: reason for shutdown
+      type: uint8
+      values:
+        0: output not disabled
+        1: over current
+        2: short circuit
+        3: over voltage
+        4: under voltage
+        5: under current
+        6: over temperature
+        7: hardware disabled
+        8: driver fault
+
+16EXX:
+  name: DC_COMPONENT_DRIVER_STATUS_2
+  parameters:
+    - byte: 0
+      name: instance
+      type: uint8
+    - byte: 1
+      name: driver index
+      type: uint8
+    - byte: 2-3
+      name: temperature
+      type: uint16
+      unit: Deg C
+    - byte: 4
+      bit: 0-3
+      type: unit4
+      name: temperature warning
+      values:
+        0: temp normal
+        1: temp warning
+        2: temp failure
+    - byte: 4
+      bit: 4-7
+      type: unit4
+      name: driver type
+      values:
+        0: high side
+        1: low side
+        2: h-bridge
+        3: half bridge
+        4: breaker
+    - byte: 5
+      bit: 0-1
+      name: undercurrent
+      type: uint2
+      values:
+        0: normal current draw
+        1: undercurrent condition
+    - byte: 6-7
+      name: peak temperature at last shutdown
+      type: uint16
+      unit: Deg C
+
+16DXX:
+  name: DC_COMPONENT_DRIVER_STATUS_3
+  parameters:
+    - byte: 0
+      name: instance
+      type: uint8
+    - byte: 1
+      name: driver index
+      type: uint8
+    - byte: 2-3
+      name: shutdown count
+      type: uint16
+    - byte: 4-5
+      name: peak current at last shutdown
+      type: uint16
+      unit: A
+    - byte: 6-7
+      name: voltage at last shutdown
+      type: uint16
+      unit: V
+
+16CXX:
+  name: DC_COMPONENT_DRIVER_STATUS_4
+  parameters:
+    - byte: 0
+      name: instance
+      type: uint8
+    - byte: 1
+      name: driver index
+      type: uint8
+    - byte: 2-3
+      name: on cycle count
+      type: uint16
+    - byte: 4-7
+      name: channel on time
+      type: uint32
+      unit: min
+
 0FECA:
   name: DM_1
   alias: 1FECA
   comment: off-spec DM_RV use by Spyder Controls.
+
+0EEFF:
+  name: address claim
+  alias: 0EE00
+
+0EE00:
+  name: address claim
+  parameters:
+    - byte: 0
+      name: serial number lsb
+      type: uint8
+    - byte: 1
+      name: serial number
+      type: uint8
+    - byte: 2
+      bit: 0-4
+      name: serial number msb
+      type: uint4
+    - byte: 2
+      bit: 5-7
+      name: manufacturer code lsb
+      type: unit4
+    - byte: 3
+      name: manufacturer code
+      type: unit8
+    - byte: 4
+      bit: 0-2
+      name: node instance
+      type: uint3
+    - byte: 4
+      bit: 3-7
+      name: fuction instance
+      type: uint5
+    - byte: 5
+      name: compatibility field 5
+      type: uint8
+    - byte: 6
+      bit: 0
+      name: reserved
+      type: uint2
+    - byte: 6
+      bit: 1-7
+      name: compatibility field 6
+      type: uint8
+    - byte: 7
+      bit: 7
+      name: arbitrary address capable
+      type: uint2
+      values:
+        0: fixed address
+        1: address claiming supported
+
+0EBFF:
+  name: data packet
+  parameters:
+    - byte: 0
+      name: packet number
+      type: unit 8
 
 Z0000:
   name: AC_STATUS_1
@@ -3555,19 +4708,19 @@ Z0004:
     - byte: 1
       name: extreme low voltage level
       type: uint8
-      unit: v
+      unit: V
     - byte: 2
       name: low voltage level
       type: uint8
-      unit: v
+      unit: V
     - byte: 3
       name: high voltage level
       type: uint8
-      unit: v
+      unit: V
     - byte: 4
       name: extreme high voltage level
       type: uint8
-      unit: v
+      unit: V
     - byte: 5
       name: qualification time
       type: uint8
