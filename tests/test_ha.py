@@ -293,7 +293,7 @@ def test_cover_that_reverses_without_stopping(coach):
     coach.load(122, 100)
     coach.now += 4
     coach.load(122, 0)
-    assert coach.take()[-2:] == [("CP/AWNING/121", "open"), ("CP/AWNING/121/POSITION", "50")]
+    assert coach.take()[-2:] == [("CP/AWNING/121", "open"), ("CP/AWNING/121/POSITION", "56")]
 
 
 def test_restored_closed_cover(coach):
@@ -331,7 +331,7 @@ def test_shade_follows_the_motor(coach):
     assert states(coach) == [("CP/WINDOW_SHADE/4", "opening"), ("CP/WINDOW_SHADE/4", "open")]
 
 
-@pytest.mark.parametrize("seconds, state", [(30, "closed"), (29, "closed"), (12, "open")])
+@pytest.mark.parametrize("seconds, state", [(30, "closed"), (29, "closed"), (6, "open")])
 def test_shade_stopped_at_the_wall_switch(coach, seconds, state):
     """The motor stops without a command that rvc2ha could see."""
     coach.can("1FEDF", "04FFC8451E00FFFF")
@@ -365,7 +365,7 @@ def test_restored_closed_shade_keeps_its_position(coach):
 # How far a cover is open
 
 @pytest.mark.parametrize("load, topic, seconds, position", [
-    (43, "LIFT/0", 14, 50), (41, "LIFT/1", 14, 50), (121, "AWNING/121", 3, 25), (121, "AWNING/121", 30, 100)])
+    (43, "LIFT/0", 14, 50), (41, "LIFT/1", 14, 50), (121, "AWNING/121", 5.7, 50), (121, "AWNING/121", 30, 100)])
 def test_position_after_opening(coach, load, topic, seconds, position):
     coach.engine.restore("CP/" + topic, "closed", coach.now)
     coach.load(load, 100)
@@ -433,12 +433,16 @@ def test_stroke_does_not_change_how_long_the_motor_runs():
                           ({"travel": {"open": 28, "close": 26}}, 28)):
         assert rvc2ha.run_time(item) == seconds
     config = rvc2ha.load_config(TIFFIN)
-    assert [rvc2ha.run_time(c) for c in config["covers"]] == [10] * 3 + [30] * 5
+    assert [rvc2ha.run_time(c) for c in config["covers"]] == [10] * 3 + [30, 30, 11, 11, 15]
+    shades = {n: rvc2ha.shade_settings(config["shades"], n) for n in config["shades"]["instances"]}
+    assert all(2 <= rvc2ha.run_time(s) - max(s["travel"].values() if isinstance(s["travel"], dict) else [s["travel"]])
+               < 3 for s in shades.values())
 
 
 def test_shade_with_its_own_travel(spec):
     config = rvc2ha.load_config(TIFFIN)
     config["shades"]["instances"][4].update(travel=20, run=25)
+    del config["shades"]["instances"][5]["travel"], config["shades"]["instances"][5]["run"]
     rvc2ha.check_config(config)
     coach = Coach(spec, config)
     for shade, position in ((4, 50), (5, 67)):
@@ -809,7 +813,7 @@ def test_unlock_cancels_the_rest_of_lock(bus):
 
 def test_shade_command(bus):
     assert bus.do("WINDOW_SHADE/3", "3 133") and bus.do("WINDOW_SHADE/3", "3 4")
-    assert [d.hex().upper() for _, _, d in bus.raw] == ["03FFC8851E00FFFF", "03FF00040000FFFF"]
+    assert [d.hex().upper() for _, _, d in bus.raw] == ["03FFC8850E00FFFF", "03FF00040000FFFF"]
 
 
 def test_panel_command(bus):
