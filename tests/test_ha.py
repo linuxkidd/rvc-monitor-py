@@ -725,7 +725,7 @@ def test_discovery_and_availability(coach):
     service.on_target(service.target, None, {}, 0)
     service.publish_discovery(coach.now)
     sent = coach.take()
-    assert len(sent) == 230 and all(t.startswith("homeassistant/") for t, _ in sent)
+    assert len(sent) == 229 and all(t.startswith("homeassistant/") for t, _ in sent)
     coach.load(1, 0)
     coach.take()
     service.publish_discovery(coach.now)
@@ -740,7 +740,7 @@ def test_discovery_and_availability(coach):
     assert coach.take() == [(status, "online")]
     service.on_target(service.target, None, {}, 0)      # the broker may have lost everything
     service.publish_discovery(coach.now)
-    assert len(coach.take()) == 231
+    assert len(coach.take()) == 230
 
 
 def test_dead_bus_at_the_start_is_offline(coach):
@@ -1041,6 +1041,15 @@ def test_only_modes_that_home_assistant_knows(coach, mode, shown):
         assert shown in zone["modes"] + ["None"] or shown == "cool"
     fan = next(z for z in zones if "fan_modes" in z)["fan_mode_state_template"]
     assert [render(fan, {"fanmode": x}) for x in ("auto", "low", "off", None)] == ["auto", "low", "None", "None"]
+
+
+@pytest.mark.parametrize("data, shown", [
+    ("0111000005000054", "ON"), ("0110000004000044", "OFF"), ("0110000004000004", "OFF")])
+def test_electric_element_of_the_aquahot(coach, data, shown):
+    """Recorded on the coach. Its output status stays off, also when the element is on."""
+    entity = next(e for t, e in discover(coach).items() if "/aquahotelectricelement/" in t)
+    message = json.loads(json.dumps(coach.decoder.decode("1FE99", bytes.fromhex(data))))
+    assert render(entity["value_template"], message) == shown
 
 
 def test_sensors_expire_when_the_source_is_silent(coach):
