@@ -220,7 +220,7 @@ function openForm(key) {
   first.value = start.swap ? "other" : "own";
   const partnerLabel = make("label", {}, "Second load", partner), firstLabel = make("label", {}, firstText, first);
   const safety = make("p", { className: "wide warn", textContent:
-    "Do not add slides, steps or levelling jacks this way. Use “Status only, no control” for them: moving them unseen can hurt someone." });
+    "Do not add slides, steps or levelling jacks this way. Use “Status only, no control” for them: moving them unseen can hurt someone. The travel time is how long the motor was switched on. If it stops earlier by itself, correct that in the coach file." });
   const error = make("p", { className: "error wide" });
   error.setAttribute("role", "alert");
 

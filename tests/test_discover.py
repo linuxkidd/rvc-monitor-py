@@ -138,6 +138,14 @@ def test_dimmer(coach):
     assert (coach.guess(1)["type"], coach.guess(1)["confidence"]) == ("dimmable", "high")
 
 
+def test_lights_tried_one_after_the_other_are_not_a_motor(coach):
+    """Seen on the real coach, with loads 23 and 24."""
+    for load, seconds in ((23, 2.5), (23, 2.5), (24, 2), (24, 2)):
+        coach.run(load, seconds)
+        coach.wait(3)
+    assert "partner" not in coach.guess(23) and "part_of" not in coach.guess(24)
+
+
 def test_lights_next_to_each_other_are_not_a_motor(coach):
     """Used one after the other, for very different times, or at the same time."""
     coach.run(15, 40)

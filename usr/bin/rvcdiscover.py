@@ -173,6 +173,10 @@ def opposite_pair(a, b):
         every = a.lengths() + b.lengths()
         if long > 60 or max(every) > 1.6 * min(every):
             return None
+        # and someone who tries one light after the other does not go back and forth
+        order = [which for _, which in sorted([(run[0], 0) for run in a.runs] + [(run[0], 1) for run in b.runs])]
+        if sum(x != y for x, y in zip(order, order[1:])) < 3:
+            return None
     why.append("on for about {} and {}".format(seconds(ours), seconds(theirs)))
     if limited:
         why.append("switched on with a time limit")

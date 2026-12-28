@@ -137,8 +137,9 @@ rvcdiscover.py --replay LOG                        # use a recording of 'mosquit
   seconds are probably one motor, a load seen at 40% is a dimmable light, and a load that always switches together
   with an AC load needs both.
 * To find out which load is which, press **Start** under "Which one is it?" and use the coach's own switch two or
-  three times. For a shade or lift, run it from one end to the other, in both directions: this also measures the
-  travel time.
+  three times. For a shade or lift, run it from one end to the other and back, twice: the
+  time that the motor is switched on becomes the travel time. Many motors stop earlier by themselves: then
+  measure the travel with a watch, and correct it in the coach file.
 * **Add** gives an item a name, and **Dismiss** hides it. Then **Show the coach file** makes the text for `rvc2ha.py`,
   checked by the same rules. Nothing is installed: copy it to the coach file yourself.
 

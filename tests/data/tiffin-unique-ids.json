@@ -74,8 +74,6 @@
  "homeassistant/light/coachproxy/2/config": "coachproxy-light-Cockpit-Entry-2",
  "homeassistant/light/coachproxy/20/config": "coachproxy-light-Driver-Side-Accent-20",
  "homeassistant/light/coachproxy/21/config": "coachproxy-light-Bedroom-Accent-21",
- "homeassistant/light/coachproxy/23/config": "coachproxy-light-Rear-Accent-23",
- "homeassistant/light/coachproxy/24/config": "coachproxy-light-Rear-Accent-24",
  "homeassistant/light/coachproxy/28/config": "coachproxy-light-Closet-Ceiling-28",
  "homeassistant/light/coachproxy/3/config": "coachproxy-light-Passenger-Side-Ceiling-3",
  "homeassistant/light/coachproxy/4/config": "coachproxy-light-Driver-Side-Ceiling-4",

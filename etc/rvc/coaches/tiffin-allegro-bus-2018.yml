@@ -251,11 +251,9 @@ lights:
        unique_id: coachproxy-light-Driver-Side-Accent-20}
   21: {name: Bedroom Accent, device: Bedroom, icon: "mdi:led-strip",
        unique_id: coachproxy-light-Bedroom-Accent-21}
-  # From the wiring diagram of Spyder. The panel of this coach has no name for these two
-  23: {name: Rear Accent 1, device: Bedroom, icon: "mdi:led-strip",
-       unique_id: coachproxy-light-Rear-Accent-23}
-  24: {name: Rear Accent 2, device: Bedroom, icon: "mdi:led-strip",
-       unique_id: coachproxy-light-Rear-Accent-24}
+  # Not in this coach, but others may have them: rear accent lights 23 and 24, a rear
+  # TV lift (up 45, down 46), a patio awning (out 123, in 124), and front day and
+  # night shades (1 and 2 of the shades below)
   28: {name: Closet Ceiling, device: Closet, unique_id: coachproxy-light-Closet-Ceiling-28}
   73: {name: Exterior Awning, device: Exterior, icon: "mdi:led-strip",
        unique_id: coachproxy-light-Exterior-Awning-73}
