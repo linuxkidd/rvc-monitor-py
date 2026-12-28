@@ -32,7 +32,8 @@ def loads(config):
 def test_file_is_valid(path):
     config = rvc2ha.load_config(str(path))
     entities = rvc2ha.Discovery(config).entities()
-    shown = [(e["device"]["name"], e["name"], topic.split("/")[1]) for topic, e in entities.items()]
+    shown = [(e["device"]["name"], e["name"], topic.split("/")[1]) for topic, e in entities.items()
+             if "/device_automation/" not in topic]
     assert len(shown) == len(set(shown)), "two entities look the same"
 
 

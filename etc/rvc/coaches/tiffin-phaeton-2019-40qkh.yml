@@ -79,6 +79,7 @@ status:
   - dgn: ATS_AC_STATUS_3
     topic: ATS_AC_STATUS_3/Shore/input/{leg}
     when: *shore
+    expires: false
     fields:
       waveform definition: waveform definition
       phase status definition: phase status definition
@@ -88,6 +89,7 @@ status:
   - dgn: ATS_AC_STATUS_3
     topic: ATS_AC_STATUS_3/GenSet/input/{leg}
     when: *genset
+    expires: false
     fields:
       waveform definition: waveform definition
       phase status definition: phase status definition

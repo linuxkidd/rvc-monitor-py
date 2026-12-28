@@ -470,7 +470,7 @@ class Listed(rvc2ha.Discovery):
         super().__init__(config)
         self.origin = {}            # topic of the entity: (path in the file, item)
         self.paths = {}             # id() of an item: its path
-        for section in ("lights", "switches", "fans", "locks"):
+        for section in ("lights", "switches", "fans", "locks", "buttons"):
             self.paths.update((id(item), (section, n)) for n, item in config.get(section, {}).items())
         for section in ("covers", "speed_fans", "climate"):
             self.paths.update((id(item), (section, n)) for n, item in enumerate(config.get(section, [])))
@@ -488,18 +488,21 @@ class Listed(rvc2ha.Discovery):
         super().plain(item)
         del self.paths[id(item)]        # it is a copy, and a later one can get the same id
 
+    def button(self, button, item):
+        self.paths["button"] = self.paths[id(item)]
+        super().button(button, item)
+
     def add(self, component, item, default_id, entity):
-        before = len(self.found)
-        super().add(component, item, default_id, entity)
-        assert len(self.found) == before + 1
-        self.origin[next(reversed(self.found))] = (self.paths.get(id(item)), dict(item))
+        topic = super().add(component, item, default_id, entity)
+        self.origin[topic] = (self.paths.get("button" if component == "event" else id(item)), dict(item))
+        return topic
 
 
 class Device:
     """One device of the coach file, as Home Assistant shows it."""
 
     KINDS = {"light": "Light", "switch": "Switch", "fan": "Fan", "lock": "Lock", "cover": "Cover", "climate": "Climate",
-             "sensor": "Sensor", "binary_sensor": "Sensor", "button": "Button"}
+             "sensor": "Sensor", "binary_sensor": "Sensor", "button": "Button", "event": "Wall switch"}
     CLASSES = {"shade": "Shade", "shutter": "Shade", "awning": "Awning", "damper": "Vent lid"}
 
     def __init__(self, topic, entity, path, item):
@@ -534,6 +537,8 @@ class Device:
             text = "Lock " + " + ".join(str(lock) for _, lock in others)
         elif section == "shades":
             others, text = [(SHADE, n)], "Shade controller {}".format(n)
+        elif section == "buttons":
+            text = "Button {}".format(n)
         elif section == "panels":
             text = "Panel {}".format(n)
         elif section == "climate":
@@ -551,6 +556,8 @@ class Device:
         text = states.get(self.entity.get("state_topic") or self.entity.get("action_topic"))
         if text is None:
             return None
+        if self.component == "event":
+            return "working, it was pressed"
         if self.component == "climate":
             return self.climate(json.loads(text), states)
         if self.component == "light":
@@ -604,7 +611,8 @@ class Device:
 def listed(config):
     """The devices of a coach file by their key."""
     names = Listed(config)
-    devices = [Device(topic, entity, *names.origin[topic]) for topic, entity in names.entities().items()]
+    devices = [Device(topic, entity, *names.origin[topic]) for topic, entity in names.entities().items()
+               if topic in names.origin]            # not the triggers, which belong to an event entity
     return {device.key: device for device in devices}
 
 

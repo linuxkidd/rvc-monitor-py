@@ -224,5 +224,7 @@
  "homeassistant/binary_sensor/coachproxy/load-69/config": "coachproxy-load-Driver-Hydraulics-69",
  "homeassistant/binary_sensor/coachproxy/load-70/config": "coachproxy-load-Passenger-Hydraulics-70",
  "homeassistant/binary_sensor/coachproxy/load-81/config": "coachproxy-load-Step-Extend-81",
- "homeassistant/binary_sensor/coachproxy/load-82/config": "coachproxy-load-Step-Retract-82"
+ "homeassistant/binary_sensor/coachproxy/load-82/config": "coachproxy-load-Step-Retract-82",
+ "homeassistant/event/coachproxy/button-2/config": "event_button-2",
+ "homeassistant/event/coachproxy/button-3/config": "event_button-3"
 }

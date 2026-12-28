@@ -442,7 +442,7 @@ def difference(text):
 def test_devices_of_the_coach_file(spec):
     coach = imported(spec)
     shown = devices(coach)
-    assert len(shown) == len(rvc2ha.Discovery(coach.finder.file).entities())
+    assert len(shown) == len(rvc2ha.Discovery(coach.finder.file).entities()) - 2        # without the 2 triggers
     assert (shown["light/1"]["name"], shown["light/1"]["room"], shown["light/1"]["kind"]) == (
         "Main Ceiling", "Main", "Dimmable light")
     assert shown["light/1"]["state"] is None and not shown["light/1"]["seen"]
@@ -454,7 +454,10 @@ def test_devices_of_the_coach_file(spec):
     lift = next(key for key, view in shown.items() if view["where"] == "Load 41 + 42")
     coach.load(41, 100)
     coach.wait(3)
+    assert shown["event/button-2"]["state"] is None and shown["event/button-2"]["room"] == "Bedroom"
+    coach.can("1E20A", "FEDB02C8010AFFFF")
     shown = devices(coach)
+    assert shown["event/button-2"]["seen"] and not shown["event/button-3"]["seen"]
     assert shown["light/1"]["state"] == "on, 40%" and shown["light/1"]["seen"]
     assert shown[lift]["state"].startswith("opening, at ")
     assert shown["climate/frontclimate"]["state"].startswith("cool, ")

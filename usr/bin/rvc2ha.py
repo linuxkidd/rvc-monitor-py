@@ -20,6 +20,7 @@ import sys
 import time
 
 DEFAULT_CONFIG = "/etc/rvc/coach.yml"
+VERSION = "2026.12"
 NOT_PASSED = ("pktepoch", "pktdatetime", "data", "target")
 PLACEHOLDER = re.compile(r"\{([^}]+)\}")
 
@@ -71,7 +72,7 @@ SHADE = MOVES | {"reverse"}
 SECTIONS = {
     # section: (required keys, optional keys)
     "status": ({"dgn", "topic"}, {"base", "value", "fields", "pass", "when", "data_prefix",
-                                  "instances", "names", "na_zero", "stale", "event"} | LIMITS),
+                                  "instances", "names", "na_zero", "stale", "event", "expires"} | LIMITS),
     "speed_fans": ({"topic", "speeds"}, ENTITY),
     "covers": ({"topic", "open", "close"}, MOVES | {"class", "command", "payloads"} | ENTITY),
     "climate": ({"topic", "thermostat"}, {"air_conditioner", "heat_load", "ambient", "steps", "command",
@@ -89,7 +90,7 @@ SINGLE = {
 }
 # Sections with an entity for each number
 NUMBERED = {"lights": {"dimmable"}, "switches": {"ac_load"}, "fans": set(),
-            "locks": {"instances", "lock_load", "unlock_load"}}
+            "locks": {"instances", "lock_load", "unlock_load"}, "buttons": set()}
 SETTINGS = {"version", "name", "base", "command_base", "refresh", "timeout"}
 VALUE_KEYS = {"field", "map", "default", "na", "scale", "divide_by", "round", "floor",
               "wrap_below", "wrap_add"}
@@ -309,8 +310,9 @@ class Publisher:
     These are repeated for as long as anything is heard from the RV-C side.
     """
 
-    def __init__(self, send, refresh=30, timeout=60):
+    def __init__(self, send, refresh=30, timeout=60, send_once=None):
         self.send = send
+        self.send_once = send_once or send      # for what happens at a moment: must not be retained
         self.refresh = refresh
         self.timeout = timeout
         self.topics = {}
@@ -747,6 +749,8 @@ class Engine:
             self.on("WINDOW_SHADE_CONTROL_COMMAND", self.shade_command)
         if "panels" in config:
             self.on("GENERIC_INDICATOR_COMMAND", self.panel)
+        if "buttons" in config:
+            self.on("DIGITAL_INPUT_EVENT", self.button)
         if "transfer_switch" in config:
             self.on(config["transfer_switch"]["dgn"], self.transfer_switch)
         self.diagnostics = Diagnostics(config, self.on, self.publish) if "diagnostics" in config else None
@@ -990,6 +994,15 @@ class Engine:
         if shade.until is None:
             shade.stop(now)
             self.publish_shade(instance, shade, now)
+
+    # Buttons
+
+    def button(self, message, now):
+        """A press is no state: it is sent once, and never again."""
+        if message.get("instance") in self.config["buttons"]:
+            self.publisher.send_once("{}/BUTTON/{}".format(self.base, message["instance"]), self.PRESS)
+
+    PRESS = '{"event_type":"press"}'
 
     # Switch panels
 
@@ -1570,6 +1583,12 @@ class Discovery:
     """
 
     IS_ON = '{% if value!="0" %}ON{% else %}OFF{% endif %}'
+    # Home Assistant only takes the modes that it can also choose, and keeps the earlier one
+    # for all others. Unknown is better than wrong
+    MODE = "{{ {'off': 'off', 'cool': 'cool', 'heat': 'heat', 'aux heat': 'heat', " \
+           "'aux heat with fan off': 'heat'}.get(value_json.mode) }}"
+    FAN_MODE = "{{ value_json.fanmode if value_json.fanmode in ['auto', 'low', 'high'] else None }}"
+    ORIGIN = {"name": "rvc2ha", "sw_version": VERSION, "support_url": "https://github.com/linuxkidd/rvc-monitor-py"}
     SPEED_ON = "{% if ( value | int ) > 0 %}ON{% else %}OFF{% endif %}"
 
     def __init__(self, config):
@@ -1586,11 +1605,14 @@ class Discovery:
         self.found = {}
         for load, item in self.config.get("lights", {}).items():
             self.light(item, str(load), self.load_topic(load), "DC_DIMMER_COMMAND_2/{}".format(load), "/dim",
-                       item.get("dimmable"), {"icon": "mdi:light-recessed", "expire_after": 60})
+                       item.get("dimmable"), {"icon": "mdi:light-recessed"})
         panels = self.config.get("panels", {})
+        members = {}
         for group, item in self.named(panels.get("groups")):
-            self.light(item, "panel{}".format(group), self.state(panels["topic"].format(group=group)),
+            members[group] = self.light(item, "panel{}".format(group), self.state(panels["topic"].format(group=group)),
                        "PANEL/{}".format(group), "", True, {"icon": "mdi:bulkhead-light"})
+        self.group(members, panels.get("all"))
+        members = {}
         for component, section, name in (("switch", "switches", "switch{}"), ("fan", "fans", "fan-{}")):
             for load, item in self.config.get(section, {}).items():
                 self.add(component, item, name.format(load), {
@@ -1598,9 +1620,13 @@ class Discovery:
                     "command_topic": self.command("DC_DIMMER_COMMAND_2/{}".format(load)),
                     "payload_on": "100", "payload_off": "0"})
         for lock, item in self.config.get("locks", {}).items():
-            self.add("lock", item, "lock-{}".format(lock), {
+            # The coach confirms a single lock at once, but it does not report "all"
+            members[lock] = self.add("lock", item, "lock-{}".format(lock), dict({
                 "state_topic": self.state("LOCK/{}".format(lock)),
-                "command_topic": self.command("LOCK/{}".format(lock)), "optimistic": "true"})
+                "command_topic": self.command("LOCK/{}".format(lock))}, **{} if lock else {"optimistic": "true"}))
+        self.group(members, 0)
+        for button, item in self.config.get("buttons", {}).items():
+            self.button(button, item)
         for item in self.config.get("covers", []):
             if "name" in item:
                 self.cover(item)
@@ -1623,7 +1649,48 @@ class Discovery:
                     self.plain(self.fill(item, words))
         if "diagnostics" in self.config:
             self.diagnostics()
+        for entity in self.found.values():
+            entity["origin"] = self.ORIGIN
         return self.found
+
+    def group(self, members, whole):
+        """Tell which entities the one for all of them stands for. They have to be described first."""
+        if whole in members and len(members) > 1:
+            entity = self.found[members[whole]] = self.found.pop(members[whole])
+            entity["group"] = [self.found[topic]["unique_id"] for n, topic in members.items() if n != whole]
+
+    def rule(self, topic):
+        """The status rule that a state topic comes from, or None."""
+        for rule in self.config.get("status", []):
+            pattern = "[^/]+".join(map(re.escape, PLACEHOLDER.split(self.state(rule["topic"], rule.get("base")))[::2]))
+            if re.fullmatch(pattern, topic):
+                return rule
+        return None
+
+    def expires(self, topic):
+        """Seconds after which a value is too old, or None when the coach may be silent about it."""
+        rule = self.rule(topic)
+        if rule is None:
+            regular = topic in [self.state(zone["topic"]) for zone in self.config.get("climate", [])]
+        else:
+            regular = rule.get("expires", not (rule.get("event") or "stale" in rule))
+        return int(max(2 * self.config.get("timeout", 60), 3 * self.config.get("refresh", 30))) if regular else None
+
+    def options(self, topic, field):
+        """All texts that a sensor can show, or None when that is not known."""
+        if topic in [self.state(zone["topic"]) for zone in self.config.get("climate", [])]:
+            return ["off", "low", "high"] if field == "fanspeed" else None
+        switch = self.config.get("transfer_switch", {})
+        if switch and topic == self.state(switch["topic"]):
+            return list(dict.fromkeys(switch["sources"].values()))
+        rule = self.rule(topic) or {}
+        source = rule.get("fields", {}).get(field) if field else rule.get("value")
+        if not isinstance(source, dict) or "map" not in source:
+            return None
+        texts = [text for text in [*source["map"].values(), source.get("default")] if text is not None]
+        if not all(isinstance(text, str) and not PLACEHOLDER.search(text) for text in texts):
+            return None
+        return list(dict.fromkeys(texts))
 
     def diagnostics(self):
         def problem(item, default_id, topic, field, device_class="problem", **extra):
@@ -1683,9 +1750,10 @@ class Discovery:
         topic = "{}/{component}/{node}/{id}/config".format(self.settings.get("prefix", "homeassistant"), **words)
         if topic in self.found:
             raise ConfigError("discovery: {} is used twice".format(topic))
-        if any(entity["unique_id"] == other["unique_id"] for other in self.found.values()):
+        if any(entity["unique_id"] == other.get("unique_id") for other in self.found.values()):
             raise ConfigError("discovery: unique_id {} is used twice".format(entity["unique_id"]))
         self.found[topic] = entity
+        return topic
 
     def device(self, name):
         main = self.settings["main_device"]
@@ -1704,7 +1772,18 @@ class Discovery:
                 state_value_template=self.IS_ON)
         else:
             entity.update(payload_on=100, payload_off=0)
-        self.add("light", item, default_id, entity)
+        return self.add("light", item, default_id, entity)
+
+    def button(self, button, item):
+        """An event entity that shows the last press, and a trigger to choose in an automation of the device."""
+        topic = self.state("BUTTON/{}".format(button))
+        self.add("event", dict({"icon": "mdi:gesture-tap-button"}, **item), "button-{}".format(button), {
+            "state_topic": topic, "event_types": ["press"], "device_class": "button"})
+        self.found["{}/device_automation/{}/button-{}/config".format(
+            self.settings.get("prefix", "homeassistant"), self.settings["node"], button)] = {
+                "automation_type": "trigger", "type": "button_short_press", "subtype": item["name"], "topic": topic,
+                "payload": "press", "value_template": "{{ value_json.event_type }}",
+                "device": self.device(item.get("device"))}
 
     def cover_state(self, topic, item):
         entity = {"state_topic": self.state(topic)}
@@ -1739,7 +1818,7 @@ class Discovery:
         self.add("fan", item, item["topic"].lower(), {
             "state_topic": state, "state_value_template": self.SPEED_ON, "command_topic": command,
             "payload_on": "ON", "payload_off": "OFF", "percentage_command_topic": command,
-            "percentage_state_topic": state, "percentage_state_template": "{{ value | int }}",
+            "percentage_state_topic": state, "percentage_value_template": "{{ value | int }}",
             "speed_range_min": min(item["speeds"].values()), "speed_range_max": max(item["speeds"].values())})
 
     def climate(self, item):
@@ -1750,13 +1829,13 @@ class Discovery:
             entity[name + "_topic"], entity[name + "_template"] = state, "{{ value_json." + field + " }}"
 
         show("action", "action")
-        show("mode_state", "mode")
+        entity["mode_state_topic"], entity["mode_state_template"] = state, self.MODE
         show("temperature_state", "setpoint")
         entity["mode_command_topic"] = self.command(item["command"].format(what="MODE"))
         entity["temperature_command_topic"] = self.command(item["command"].format(what="SET"))
         if "air_conditioner" in item:
             entity["modes"], entity["fan_modes"] = ["off", "cool", "heat"], ["auto", "low", "high"]
-            show("fan_mode_state", "fanmode")
+            entity["fan_mode_state_topic"], entity["fan_mode_state_template"] = state, self.FAN_MODE
             entity["fan_mode_command_topic"] = self.command(item["command"].format(what="FAN"))
         if "temperature" in item:
             entity["current_temperature_topic"] = self.state(item["temperature"])
@@ -1776,9 +1855,18 @@ class Discovery:
             entity["value_template"] = "{{ value_json['" + item["field"] + "'] }}"
         if "kind" in item:
             device_class, entity["unit_of_measurement"] = KINDS[item["kind"]]
-            entity["state_class"] = "measurement"
+            entity["state_class"] = "total_increasing" if item["kind"] == "duration" else "measurement"
             if device_class:
                 entity["device_class"] = device_class
+        if "topic" in item and item["component"] in ("sensor", "binary_sensor"):
+            seconds = self.expires(entity["state_topic"])
+            if seconds:
+                entity["expire_after"] = seconds
+        if "topic" in item and item["component"] == "sensor" and "kind" not in item \
+                and not {"value_template", "unit_of_measurement", "state_class"} & item.get("extra", {}).keys():
+            options = self.options(entity["state_topic"], item.get("field"))
+            if options:
+                entity["device_class"], entity["options"] = "enum", options
         self.add(item["component"], item, item["id"], entity)
 
 
@@ -1984,14 +2072,15 @@ def main(argv=None):
     def prefixed(topic):
         return "{}/{}".format(args.shadow, topic) if args.shadow else topic
 
-    def send(topic, payload):
+    def send(topic, payload, retain=True):
         topic = prefixed(topic)
         if target is None:
             print(topic, payload, flush=True)
         else:
-            target.publish(topic, payload, retain=not args.shadow)
+            target.publish(topic, payload, retain=retain and not args.shadow)
 
-    publisher = Publisher(send, config.get("refresh", 30), config.get("timeout", 60))
+    publisher = Publisher(send, config.get("refresh", 30), config.get("timeout", 60),
+                          send_once=lambda topic, payload: send(topic, payload, retain=False))
     source = create_client(args.rvc_username, os.environ.get("RVC2HA_RVC_PASSWORD"), args.rvc_cafile)
 
     def command(kind, dgn, data):
