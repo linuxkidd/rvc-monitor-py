@@ -30,6 +30,10 @@
 #   event          true when the coach only reports changes. The state is then
 #                  repeated for as long as anything is heard from the coach
 #   stale          publish this when no message came for `timeout` seconds
+#   expires        Home Assistant shows a sensor as unavailable when it was not
+#                  repeated for twice the `timeout`. false: not for this one,
+#                  because the coach may be silent. That is also the default with
+#                  event or stale
 # A value is a field name, or a mapping with: field, map, default, na (used for
 # 'n/a'), divide_by (a field), scale, round (decimals), floor (step),
 # wrap_below and wrap_add.
@@ -101,6 +105,7 @@ status:
   - dgn: ATS_AC_STATUS_3
     topic: ATS_AC_STATUS_3/Shore/input/{leg}
     when: *shore
+    expires: false
     fields:
       waveform definition: waveform definition
       phase status definition: phase status definition
@@ -110,6 +115,7 @@ status:
   - dgn: ATS_AC_STATUS_3
     topic: ATS_AC_STATUS_3/GenSet/input/{leg}
     when: *genset
+    expires: false
     fields:
       waveform definition: waveform definition
       phase status definition: phase status definition
@@ -609,7 +615,9 @@ entities:
          extra: {entity_category: diagnostic, value_template: "{{ value_json['output status definition'] | upper }}"}}
       - {component: sensor, id: aquahotmode, name: Mode, device: AquaHot,
          icon: "mdi:list-status", topic: WATERHEATER_STATUS/1, base: RVC,
-         field: operating modes definition}
+         field: operating modes definition,
+         extra: {device_class: enum, options: ["off", combustion, electric, gas electric, automatic, test combustion,
+                                               test electric]}}
 
   - repeat:
       - {id: lowcoolant, name: Low Coolant, dgn: WATERHEATER_STATUS_2, field: coolant level warning}

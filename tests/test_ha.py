@@ -849,6 +849,71 @@ def custom(spec, **sections):
     return coach, Bus(coach, spec)
 
 
+def render(template, state):
+    """What Home Assistant gets from a template."""
+    jinja2 = pytest.importorskip("jinja2")
+    return jinja2.Environment().from_string(template).render(value_json=state, value=state)
+
+
+@pytest.mark.parametrize("mode, shown", [("off", "off"), ("cool", "cool"), ("heat", "heat"), ("aux heat", "heat"),
+                                         ("fan only", "None"), ("auto", "None"), (None, "None")])
+def test_only_modes_that_home_assistant_knows(coach, mode, shown):
+    zones = [e for t, e in discover(coach).items() if "/climate/" in t]
+    for zone in zones:
+        assert render(zone["mode_state_template"], {"mode": mode}) == shown
+        assert shown in zone["modes"] + ["None"] or shown == "cool"
+    fan = next(z for z in zones if "fan_modes" in z)["fan_mode_state_template"]
+    assert [render(fan, {"fanmode": x}) for x in ("auto", "low", "off", None)] == ["auto", "low", "None", "None"]
+
+
+def test_sensors_expire_when_the_source_is_silent(coach):
+    found = {t.split("/", 1)[1][:-7]: e for t, e in discover(coach).items()}
+    for key in ("sensor/coachproxy/tanks-0", "sensor/coachproxy/housebattery", "binary_sensor/coachproxy/digital-input-30",
+                "sensor/coachproxy/frontheatpumpfanspeed"):
+        assert found[key]["expire_after"] == 120, key
+    # The coach only reports these when they change, or it may be silent about them
+    for key in ("binary_sensor/coachproxy/batterymerge", "sensor/coachproxy/shorevoltage1", "sensor/coachproxy/gensetphase1",
+                "sensor/coachproxy/shorephase1", "binary_sensor/coachproxy/load-47", "sensor/coachproxy/atssource"):
+        assert "expire_after" not in found[key], key
+    assert all("expire_after" not in e for t, e in found.items() if not t.startswith(("sensor", "binary_sensor")))
+
+
+def test_repeats_come_before_a_sensor_expires(coach):
+    """A tank that does not change is repeated in time, and no longer once it is silent."""
+    sent = []
+    for second in range(200):
+        coach.now += 1
+        if second < 100:
+            coach.can("1FFB7", "000414FFFFFFFFFF")
+        else:
+            coach.can("1FFB7", "010414FFFFFFFFFF")       # another tank, so that the coach is there
+        coach.engine.poll(coach.now)
+        sent += [second for topic, _ in coach.take() if topic == "CP/TANK/0"]
+    assert max(b - a for a, b in zip(sent, sent[1:])) <= 31 and 100 <= max(sent) < 170
+
+
+def test_texts_of_sensors(coach):
+    found = {e["name"]: e for t, e in discover(coach).items() if "/sensor/" in t}
+    assert found["Front AC"]["options"] == ["on", "shed", "off"] and found["Front AC"]["device_class"] == "enum"
+    assert found["Source"]["options"] == ["Shore", "GenSet"]
+    assert found["Runtime"]["state_class"] == "total_increasing"
+    for e in found.values():        # Home Assistant refuses these together
+        assert ("options" in e) == (e.get("device_class") == "enum")
+        assert not ("options" in e and ("state_class" in e or "unit_of_measurement" in e))
+
+
+def test_groups_and_locks(coach):
+    found = discover(coach)
+    order = list(found)
+    for name, members in (("All Panels", 8), ("All Lock", 2)):
+        topic, whole = next((t, e) for t, e in found.items() if e.get("name") == name)
+        parts = [t for t, e in found.items() if e.get("unique_id") in whole["group"]]
+        assert len(parts) == len(whole["group"]) == members and topic not in parts
+        assert max(map(order.index, parts)) < order.index(topic)        # described first
+    assert {e["name"] for t, e in found.items() if "/lock/" in t and "optimistic" in e} == {"All Lock"}
+    assert all(e["origin"]["name"] == "rvc2ha" for e in found.values())
+
+
 def test_buttons(spec):
     """A real press of the bedroom switch, recorded on a 2018 Tiffin Allegro Bus."""
     config = {"version": 1, "buttons": {2: {"name": "Bedroom Light Switch", "device": "Bedroom"}},

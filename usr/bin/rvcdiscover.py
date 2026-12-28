@@ -493,10 +493,9 @@ class Listed(rvc2ha.Discovery):
         super().button(button, item)
 
     def add(self, component, item, default_id, entity):
-        before = len(self.found)
-        super().add(component, item, default_id, entity)
-        assert len(self.found) == before + 1
-        self.origin[next(reversed(self.found))] = (self.paths.get("button" if component == "event" else id(item)), dict(item))
+        topic = super().add(component, item, default_id, entity)
+        self.origin[topic] = (self.paths.get("button" if component == "event" else id(item)), dict(item))
+        return topic
 
 
 class Device:
