@@ -42,6 +42,14 @@ button:hover { border-color: var(--accent); }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 input, select { background: var(--page); padding: .3rem .6rem; width: 100%; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.group { margin: 0 0 .5rem; }
+.group > .rows { margin-bottom: .75rem; }
+#filters { margin: .75rem 0; }
+#filters label:first-child { flex: 1 1 14rem; }
+label.check { display: flex; align-items: center; gap: .5rem; min-height: 2.6rem; }
+label.check input { width: 1.15rem; min-height: 1.15rem; }
+.rows > li.removed strong { text-decoration: line-through; }
+.mark { font-size: .85rem; color: var(--accent); margin-left: .5rem; }
 form.add { margin-top: .75rem; display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); }
 form.add .wide { grid-column: 1 / -1; margin: 0; }
 label { display: grid; gap: .2rem; font-size: .9rem; }

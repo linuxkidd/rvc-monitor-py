@@ -3,6 +3,9 @@
 // Names and values come from the network of the coach: they are only ever shown with textContent.
 const $ = (id) => document.getElementById(id);
 const items = new Map();     // key: what the server says about it
+const devices = new Map();   // key: a device of the coach file
+const cards = new Map();     // key: its row on the page
+const groups = new Map();    // room: its part of the page
 const rows = new Map();      // key: its row on the page
 const waiting = new Map();   // id of a request: what to do with the answer
 let types = {}, socket = null, lastId = 0, retry = 1000, identifying = null;
@@ -59,10 +62,13 @@ function receive(message) {
   if (message.types) {              // the first message of a connection
     types = message.types;
     $("coach-name").hidden = message.config;
+    $("file").hidden = !message.config;
     $("login").hidden = true;
     $("app").hidden = false;
   }
   for (const item of message.items || []) items.set(item.key, item);
+  for (const device of message.devices || []) devices.set(device.key, device);
+  if ((message.devices || []).length) renderDevices();
   for (const event of message.events || []) changed(event);
   if ((message.items || []).length) render();
   if (message.status) showStatus(message.status);
@@ -192,6 +198,141 @@ function sentence(parts) {
   return text.charAt(0).toUpperCase() + text.slice(1) + ".";
 }
 
+// --- The devices of the coach file ---
+
+const MAIN = "Without a room";
+
+function fits(device) {
+  const words = $("find").value.toLowerCase().split(/\s+/).filter(Boolean);
+  const text = `${device.name} ${device.room} ${device.kind} ${device.where}`.toLowerCase();
+  return words.every((word) => /^\d+$/.test(word) ? new RegExp(`(^|\\D)${word}(\\D|$)`).test(text) : text.includes(word))
+    && !($("unseen").checked && (device.seen || device.edit === "removed" || device.state === "button"));
+}
+
+function createCard(key) {
+  const card = { key, li: make("li"), name: make("strong"), kind: make("span"), mark: make("span", { className: "mark" }),
+    live: make("p", { className: "live" }), buttons: make("div", { className: "actions" }), form: null, shows: null };
+  card.li.append(make("div", { className: "row" },
+    make("div", { className: "what" }, card.name, card.kind, card.mark, card.live), card.buttons));
+  cards.set(key, card);
+  return card;
+}
+
+function group(room) {
+  if (!groups.has(room)) {
+    const count = make("span", { className: "count" }), list = make("ul", { className: "rows" });
+    const box = make("details", { className: "group" }, make("summary", {}, room + " ", count), list);
+    groups.set(room, { box, count, list });
+    const after = [...groups.keys()].sort((a, b) => (b === MAIN) - (a === MAIN) || a.localeCompare(b));
+    $("groups").insertBefore(box, groups.get(after[after.indexOf(room) + 1])?.box || null);
+  }
+  return groups.get(room);
+}
+
+function renderDevices() {
+  const byRoom = new Map([...groups.keys()].map((room) => [room, []]));
+  for (const device of devices.values()) {
+    const room = device.room || MAIN;
+    if (!byRoom.has(room)) byRoom.set(room, []);
+    byRoom.get(room).push(device);
+  }
+  let shown = 0;
+  for (const [room, members] of byRoom) {
+    const { box, count, list } = group(room), wanted = members.filter(fits);
+    shown += wanted.length;
+    box.hidden = !wanted.length;
+    const missing = members.filter((device) => !device.seen && device.state !== "button" && device.edit !== "removed").length;
+    setText(count, `${wanted.length}${missing ? ` · ${missing} not seen yet` : ""}`);
+    const keys = new Set(wanted.map((device) => device.key));
+    for (const li of [...list.children]) if (!keys.has(li.dataset.key)) li.remove();
+    wanted.forEach((device, index) => {
+      const card = cards.get(device.key) || createCard(device.key);
+      card.li.dataset.key = device.key;
+      card.li.classList.toggle("removed", device.edit === "removed");
+      setText(card.name, device.name);
+      setText(card.kind, device.where ? `${device.kind} · ${device.where}` : device.kind);
+      setText(card.mark, device.edit || "");
+      setText(card.live, device.state === "button" ? "" : device.state === null
+        ? (device.seen ? "Seen, but its state is not known yet" : "Not seen yet") : `Now ${device.state}`);
+      const shows = device.fixed ? "fixed" : device.edit || "file";
+      if (card.shows !== shows) {
+        card.shows = shows;
+        closeForm(card);
+        const back = button("Put back", () => changeDevice(device.key, { state: "file" }));
+        const change = button("Change", () => openDeviceForm(device.key));
+        const remove = button("Remove", () => changeDevice(device.key, { state: "removed" }));
+        card.buttons.replaceChildren(...{ fixed: [], file: [change, remove], changed: [change, back, remove], removed: [back] }[shows]);
+      }
+      if (list.children[index] !== card.li) list.insertBefore(card.li, list.children[index] || null);
+    });
+  }
+  const all = [...devices.values()], seen = all.filter((device) => device.seen).length;
+  setText($("count-devices"), String(all.length));
+  setText($("file-help"), `These are the devices of your coach file, as Home Assistant would show them. ${seen} were seen so far. `
+    + "Many loads only report while they are on, so use an item before you remove it as missing.");
+  $("empty-devices").hidden = shown > 0;
+}
+
+async function changeDevice(key, wish) {
+  const answer = await ask({ do: "device", key, ...wish });
+  if (!answer.ok) alert(answer.error);
+}
+
+function fillRooms() {
+  let rooms = $("rooms");
+  if (!rooms) document.body.append(rooms = make("datalist", { id: "rooms" }));
+  const names = [...[...items.values()].map((item) => item.decision?.room), ...[...devices.values()].map((device) => device.room)];
+  rooms.replaceChildren(...[...new Set(names.filter(Boolean))].sort().map((value) => make("option", { value })));
+}
+
+function openDeviceForm(key) {
+  const device = devices.get(key), card = cards.get(key);
+  if (card.form) return closeForm(card);
+  const name = make("input", { required: true, maxLength: 60, value: device.name });
+  const room = make("input", { maxLength: 60, value: device.room });
+  room.setAttribute("list", "rooms");
+  const error = make("p", { className: "error wide" });
+  error.setAttribute("role", "alert");
+  const form = make("form", { className: "add" }, make("label", {}, "Name", name), make("label", {}, "Room (optional)", room),
+    make("p", { className: "wide hint", textContent:
+      "Wrong type or load number? Remove it here. Its loads then appear under New once they are used, and you can add them again." }),
+    error, make("div", { className: "actions wide" }, make("button", { className: "primary", textContent: "Save" }),
+      button("Cancel", () => closeForm(card))));
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const answer = await ask({ do: "device", key, state: "changed", name: name.value, room: room.value });
+    if (answer.ok) closeForm(card); else setText(error, answer.error);
+  });
+  fillRooms();
+  card.form = form;
+  card.li.append(form);
+  name.focus();
+}
+
+function showDevice(key) {
+  const device = devices.get(key);
+  if (!fits(device)) {
+    $("find").value = "";
+    $("unseen").checked = false;
+    renderDevices();
+  }
+  groups.get(device.room || MAIN).box.open = true;
+  cards.get(key).li.scrollIntoView({ block: "center" });
+}
+
+function deviceOf(key) {
+  const using = [...devices.values()].filter((device) => device.edit !== "removed" && device.items.includes(key));
+  // A load of a thermostat is also a source of its state: the device that has it as its own comes first
+  return using.sort((a, b) => a.items.length - b.items.length)[0];
+}
+
+for (const [id, event] of [["find", "input"], ["unseen", "change"]]) {
+  $(id).addEventListener(event, () => {
+    renderDevices();
+    if ($("find").value || $("unseen").checked) for (const { box } of groups.values()) box.open = true;
+  });
+}
+
 // --- Adding ---
 
 function closeForm(row) {
@@ -256,10 +397,7 @@ function openForm(key) {
       partner: pair ? partner.value : null, swap: pair && first.value === "other" });
     if (answer.ok) closeForm(row); else setText(error, answer.error);
   });
-  let rooms = $("rooms");
-  if (!rooms) document.body.append(rooms = make("datalist", { id: "rooms" }));
-  rooms.replaceChildren(...[...new Set([...items.values()].map((other) => other.decision?.room).filter(Boolean))]
-    .map((value) => make("option", { value })));
+  fillRooms();
   row.form = form;
   row.li.append(form);
   update();
@@ -268,29 +406,44 @@ function openForm(key) {
 
 // --- Identify: what changes while the user presses a switch ---
 
+const DEVICE = "device:";
+
 function changed(event) {
-  const row = rows.get(event.key);
-  if (row) {
+  const device = deviceOf(event.key);
+  for (const row of [rows.get(event.key), device && cards.get(device.key)].filter(Boolean)) {
     row.li.classList.add("changed");
     clearTimeout(row.timer);
     row.timer = setTimeout(() => row.li.classList.remove("changed"), 4000);
   }
   if (identifying) {
-    const key = items.get(event.key)?.guess.part_of || event.key;
+    const key = device ? DEVICE + device.key : items.get(event.key)?.guess.part_of || event.key;
     identifying.set(key, (identifying.get(key) || 0) + 1);
     renderIdentify();
   }
 }
 
 function renderIdentify() {
-  const found = [...identifying].sort((a, b) => b[1] - a[1]).filter(([key]) => items.has(key));
+  const found = [...identifying].sort((a, b) => b[1] - a[1]).filter(([key]) => items.has(key) || key.startsWith(DEVICE));
+  const count = (times) => `Changed ${times} ${times === 1 ? "time" : "times"} · now `;
   $("identify-list").replaceChildren(...found.map(([key, times]) => {
+    if (key.startsWith(DEVICE)) {
+      const device = devices.get(key.slice(DEVICE.length));
+      return make("li", {}, make("div", { className: "row" },
+        make("div", { className: "what" }, make("strong", { textContent: device.name }),
+          make("span", { textContent: `${device.room ? device.room + " · " : ""}${device.kind} · in the coach file` }),
+          make("p", { className: "live", textContent: count(times) + (device.state ?? "not known") })),
+        make("div", { className: "actions" }, button(device.fixed ? "Show" : "Change", () => {
+          stopIdentify();
+          showDevice(device.key);
+          if (!device.fixed && !cards.get(device.key).form) openDeviceForm(device.key);
+        }))));
+    }
     const item = items.get(key), usable = item.group === "new" || item.group === "added";
     const name = item.decision?.name || title(item);
     return make("li", {}, make("div", { className: "row" },
       make("div", { className: "what" }, make("strong", { textContent: name }),
         make("span", { textContent: item.group === "known" ? "already in the coach file" : types[item.guess.type]?.label || "" }),
-        make("p", { className: "live", textContent: `Changed ${times} ${times === 1 ? "time" : "times"} · now ${valueText(item)}` })),
+        make("p", { className: "live", textContent: count(times) + valueText(item) })),
       make("div", { className: "actions" }, ...(usable ? [button("This is it", () => {
         stopIdentify();
         const row = rows.get(key);
@@ -319,11 +472,11 @@ $("identify-button").addEventListener("click", () => {
 $("preview-button").addEventListener("click", async () => {
   const answer = await ask({ do: "preview", name: $("coach-name").querySelector("input").value });
   $("preview").hidden = false;
-  const { yaml = "", error, entities, additions } = answer.preview || { error: answer.error };
+  const { yaml = "", error, entities, present, changed: renamed, removed, added } = answer.preview || { error: answer.error };
   setText($("preview").querySelector("pre"), yaml || "Nothing added yet.");
   $("preview-result").className = error ? "error" : "";
   setText($("preview-result"), error ? `There is a mistake: ${error}`
-    : additions ? `Add these to the sections of your coach file. Together that is ${entities} entities in Home Assistant.`
+    : present ? `Your coach file with ${added} added, ${renamed} changed and ${removed} removed. That is ${entities} entities in Home Assistant.`
     : `A complete coach file with ${entities} entities for Home Assistant.`);
 });
 

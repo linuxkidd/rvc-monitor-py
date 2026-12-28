@@ -154,7 +154,7 @@ input and reading in a small database, and shows them on a web page. **It only l
 
 ```
 rvcdiscover.py -r BROKER                           # then open http://localhost:8090/
-rvcdiscover.py -r BROKER -c /etc/rvc/coach.yml     # offer only what is not in this file yet
+rvcdiscover.py -r BROKER -c coach.yml              # start with the devices of this file
 rvcdiscover.py --replay LOG                        # use a recording of 'mosquitto_sub -v -t RVC/#'
 ```
 
@@ -167,6 +167,14 @@ rvcdiscover.py --replay LOG                        # use a recording of 'mosquit
   measure the travel with a watch, and correct it in the coach file.
 * **Add** gives an item a name, and **Dismiss** hides it. Then **Show the coach file** makes the text for `rvc2ha.py`,
   checked by the same rules. Nothing is installed: copy it to the coach file yourself.
+
+With `-c`, the page first shows the devices of that file by room, with the state that Home Assistant would show.
+This is also the quickest start with a file from `etc/rvc/coaches/`: use the coach, and see which devices react and
+which were **not seen yet**. **Change** corrects a name or a room, and **Remove** takes out what your coach does not
+have. When the type or the load number is wrong, remove the device: its loads then appear under New when they are used,
+and you can add them again. **Show the coach file** makes the complete new file, with your comments. The file that you
+gave is only read, so save the text yourself. The changes are kept in the database until then. Devices from a `repeat`
+list and the diagnostic sensors can only be changed in the file.
 
 Let it run for some days: it keeps finding what is used. It cannot know everything. Many loads only report while
 they are on, on/off loads look the same whether they are a light or a pump, and the floor heat, thermostats,

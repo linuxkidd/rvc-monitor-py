@@ -29,6 +29,17 @@
       <ul id="identify-list" class="rows"></ul>
     </section>
 
+    <section id="file" hidden>
+      <h2>Your coach <span class="count" id="count-devices"></span></h2>
+      <p class="hint" id="file-help"></p>
+      <div class="actions" id="filters">
+        <label>Find <input id="find" type="search" placeholder="Name, room or load number"></label>
+        <label class="check"><input id="unseen" type="checkbox"> Only what was not seen yet</label>
+      </div>
+      <p class="hint" id="empty-devices" hidden>Nothing fits.</p>
+      <div id="groups"></div>
+    </section>
+
     <section>
       <h2>New <span class="count" id="count-new"></span></h2>
       <p class="hint" id="empty-new">Nothing new. Items appear here when the coach uses them for the first time.</p>
@@ -52,7 +63,7 @@
 
     <details><summary>Dismissed <span class="count" id="count-dismissed"></span></summary>
       <ul class="rows" id="list-dismissed"></ul></details>
-    <details><summary>Already in the coach file <span class="count" id="count-known"></span></summary>
+    <details><summary>Messages that the coach file already uses <span class="count" id="count-known"></span></summary>
       <ul class="rows" id="list-known"></ul></details>
     <details><summary>No data, or not used <span class="count" id="count-nodata"></span></summary>
       <ul class="rows" id="list-nodata"></ul></details>

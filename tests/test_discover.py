@@ -1,4 +1,5 @@
 import asyncio
+import difflib
 import importlib.util
 import json
 import random
@@ -6,6 +7,7 @@ import re
 
 import pytest
 from conftest import ROOT, rvc2mqtt
+from ruamel.yaml import YAML
 
 module_spec = importlib.util.spec_from_file_location("rvcdiscover", ROOT / "usr" / "bin" / "rvcdiscover.py")
 rvcdiscover = importlib.util.module_from_spec(module_spec)
@@ -19,17 +21,17 @@ DC, AC, SHADE = rvcdiscover.DC, rvcdiscover.AC, rvcdiscover.SHADE
 class Coach:
     """A coach that reports like the real one: loads only while they are on, and once when they go off."""
 
-    def __init__(self, spec, store=None, config=None, now=1000000.0):
+    def __init__(self, spec, store=None, config=None, now=1000000.0, text=None):
         self.now = now
         self.decoder = rvc2mqtt.Decoder(spec)
         self.store = store or rvcdiscover.Store(":memory:")
-        self.finder = rvcdiscover.Finder(self.store, now, config)
+        self.finder = rvcdiscover.Finder(self.store, now, config, text)
         self.on, self.ac_on = {}, {}
         self.wait(40)       # what is on when the program starts is no news
 
     def can(self, dgn, data):
         message = json.loads(json.dumps(dict(self.decoder.decode(dgn, bytes.fromhex(data)), srcAD="8D")))
-        self.finder.tracker.feed(message["name"], message, self.now)
+        self.finder.feed(message["name"], message, self.now)
 
     def wait(self, seconds):
         for _ in range(int(seconds * 2)):
@@ -353,7 +355,7 @@ def test_additions_to_a_finished_coach_file(spec):
     preview = coach.finder.preview()
     assert preview["error"] is None
     assert preview["entities"] == len(rvc2ha.Discovery(base).entities()) + 5
-    assert "Patio" in preview["yaml"] and "Main Ceiling" not in preview["yaml"]
+    assert "Patio" in preview["yaml"] and "Main Ceiling" in preview["yaml"]
     assert json.dumps(base, default=str) == before
     coach.add(SHADE + "/1", "shade_controller", "Clash")        # the topic of a shade made of loads 77 and 78
     assert "WINDOW_SHADE/1 is used by two" in coach.finder.preview()["error"]
@@ -385,7 +387,6 @@ def test_odd_names_do_not_break_the_file(coach):
     coach.load(1, 100)
     for name in ("a: b # c", "- 'x\" {{ y }}", "<script>", "ü {instance}", "null"):
         coach.add(DC + "/1", "status", name)
-        from ruamel.yaml import YAML
         preview = coach.finder.preview(name)
         assert preview["error"] is None
         config = YAML(typ="safe").load(preview["yaml"])
@@ -416,10 +417,166 @@ def test_listener():
                     Message("RVC/transmit/19FEDB99", b"01"), Message("RVC/A_STATUS", b"\xff"), Message("RVC/A_STATUS", b"[1]"),
                     Message("RVC/DM_1", b"{}")):
         listener.on_message(None, None, message)
-    assert subscribed == ["RVC/#"] and got == [("TANK_STATUS", {"a": 1})]
+    assert subscribed == ["RVC/#"] and got == [("TANK_STATUS", {"a": 1}), ("DM_1", {})]
 
 
 # The web page
+
+TEXT = TIFFIN.read_text()
+
+
+def imported(spec, store=None):
+    return Coach(spec, store, rvc2ha.load_config(TIFFIN), text=TEXT)
+
+
+def devices(coach):
+    return {view["key"]: view for view in coach.finder.device_news(everything=True)}
+
+
+def difference(text):
+    """The lines that are not the same in the file."""
+    lines = [line for line in difflib.ndiff(TEXT.splitlines(), text.splitlines()) if line[0] in "+-"]
+    return [line[0] + " " + line[2:].strip() for line in lines]
+
+
+def test_devices_of_the_coach_file(spec):
+    coach = imported(spec)
+    shown = devices(coach)
+    assert len(shown) == len(rvc2ha.Discovery(coach.finder.file).entities())
+    assert (shown["light/1"]["name"], shown["light/1"]["room"], shown["light/1"]["kind"]) == (
+        "Main Ceiling", "Main", "Dimmable light")
+    assert shown["light/1"]["state"] is None and not shown["light/1"]["seen"]
+    coach.load(1, 40)
+    coach.can("1FEDE", "0100000000FFFFFF")
+    coach.can("1FFFD", "018409FFFFFFFFFF")
+    coach.can("1FFE2", "0211C82026202600")
+    coach.can("1FF9C", "02C0240000000000")
+    lift = next(key for key, view in shown.items() if view["where"] == "Load 41 + 42")
+    coach.load(41, 100)
+    coach.wait(3)
+    shown = devices(coach)
+    assert shown["light/1"]["state"] == "on, 40%" and shown["light/1"]["seen"]
+    assert shown[lift]["state"].startswith("opening, at ")
+    assert shown["climate/frontclimate"]["state"].startswith("cool, ")
+    assert "measured" in shown["climate/frontclimate"]["state"]
+    assert shown["sensor/tanks-0"]["state"] == "100 %"          # 20 of 20
+    assert not coach.finder.device_news()                       # nothing new, nothing sent
+
+
+def test_each_device_has_its_own_place_in_the_file():
+    for path in sorted(TIFFIN.parent.glob("*.yml")):
+        config = rvc2ha.load_config(path)
+        found = rvcdiscover.listed(config)
+        paths = [device.path for device in found.values() if device.path]
+        repeated = sum(len(group["repeat"]) * len(group["list"]) for group in config["entities"] if "repeat" in group)
+        problems = sum(key.split("/")[1].startswith(("diagnostics-", "module-")) for key in found)
+        assert len(paths) == len(set(paths)) == len(found) - repeated - problems, path
+        for device in found.values():
+            if device.path is None:
+                continue
+            item = config
+            for step in device.path:
+                item = item[step]
+            assert item["name"] == device.name, path
+
+
+def test_import_changes_nothing(spec):
+    assert imported(spec).finder.preview()["yaml"] == TEXT
+
+
+def test_changes_keep_the_rest_of_the_file(spec):
+    coach = imported(spec)
+    finder = coach.finder
+    finder.change_device("light/1", {"state": "changed", "name": "Hall: \"big\"", "room": "Hall"})
+    finder.change_device("switch/switch125", {"state": "changed", "name": "Pump", "room": "Wet Bay"})     # had none
+    finder.change_device("light/13", {"state": "removed"})
+    finder.change_device("binary_sensor/ignition", {"state": "changed", "name": "Key", "room": ""})      # had one
+    preview = finder.preview()
+    assert (preview["error"], preview["changed"], preview["removed"]) == (None, 3, 1)
+    lines = difference(preview["yaml"])
+    assert len(lines) <= 9                                              # two for each, and one item has two lines
+    new = YAML(typ="safe").load(preview["yaml"])
+    assert (new["lights"][1]["name"], new["lights"][1]["device"]) == ('Hall: "big"', "Hall")
+    assert new["switches"][125]["device"] == "Wet Bay" and 13 not in new["lights"]
+    # They are still there after a restart, and can be taken back
+    again = imported(spec, coach.store)
+    assert again.finder.preview()["yaml"] == preview["yaml"] and devices(again)["light/13"]["edit"] == "removed"
+    for key in list(again.finder.edits):
+        again.finder.change_device(key, {"state": "file"})
+    assert again.finder.preview()["yaml"] == TEXT and not coach.store.load("decisions")
+
+
+def test_removed_load_can_be_added_as_something_else(spec):
+    coach = imported(spec)
+    coach.load(9, 100)
+    coach.wait(3)
+    with pytest.raises(rvcdiscover.DecisionError, match="already has"):
+        coach.add(DC + "/9", "switch", "Pump")
+    coach.finder.change_device("light/9", {"state": "removed"})
+    coach.finder.refresh()
+    assert {v["key"]: v["group"] for v in coach.finder.news()}[DC + "/9"] == "new"
+    coach.add(DC + "/9", "switch", "Pump", room="Bay")
+    preview = coach.finder.preview()
+    new = YAML(typ="safe").load(preview["yaml"])
+    assert preview["error"] is None and new["switches"][9]["name"] == "Pump" and 9 not in new["lights"]
+    assert not [line for line in difference(preview["yaml"]) if line.startswith("- #")]        # with all comments
+    with pytest.raises(rvcdiscover.DecisionError, match="You added Pump"):
+        coach.finder.change_device("light/9", {"state": "file"})
+    # The new file can be imported again, with the same database
+    config = YAML(typ="safe").load(preview["yaml"])
+    again = Coach(spec, coach.store, config, text=preview["yaml"])
+    assert again.finder.preview()["yaml"] == preview["yaml"]
+
+
+def test_whole_section_can_go(spec):
+    coach = imported(spec)
+    for section in ("lights", "covers", "climate", "speed_fans"):
+        for key, device in coach.finder.devices.items():
+            if device.path and device.path[0] == section and device.path != ("lights", 2):
+                coach.finder.change_device(key, {"state": "removed"})
+    preview = coach.finder.preview()
+    assert preview["error"] is None and "could not be kept" not in preview["yaml"]
+    new = YAML(typ="safe").load(preview["yaml"])
+    assert (list(new["lights"]), new["covers"], new["climate"], new["speed_fans"]) == ([2], [], [], [])
+
+
+@pytest.mark.parametrize("key, wish, message", [
+    ("light/2", {"state": "removed"}, "not in lights"),            # auto_off uses it
+    ("light/999", {"state": "removed"}, "Unknown"), (["x"], {"state": "removed"}, "Unknown"),
+    ("light/1", {"state": "added"}, "Unknown"), ("light/1", {"state": "changed", "name": " "}, "name"),
+    ("light/1", {"state": "changed", "name": "x" * 61}, "too long"),
+    ("binary_sensor/diagnostics-faults", {"state": "removed"}, "together with others"),
+])
+def test_mistakes_with_devices(spec, key, wish, message):
+    coach = imported(spec)
+    with pytest.raises(rvcdiscover.DecisionError, match=message):
+        coach.finder.change_device(key, wish)
+    assert coach.finder.preview()["yaml"] == TEXT and not coach.store.load("decisions")
+
+
+@pytest.mark.parametrize("path", sorted(TIFFIN.parent.glob("*.yml"))[::9], ids=lambda path: path.stem)
+def test_other_coach_files(spec, path):
+    """Change, remove and add in files of different years and makes."""
+    coach = Coach(spec, config=rvc2ha.load_config(path), text=path.read_text())
+    lights = [key for key, device in coach.finder.devices.items() if device.path and device.path[0] == "lights"]
+    coach.finder.change_device(lights[0], {"state": "changed", "name": "Yes", "room": "12"})
+    coach.finder.change_device(lights[1], {"state": "removed"})
+    coach.load(200, 100)
+    coach.add(DC + "/200", "light", "New")
+    preview = coach.finder.preview()
+    assert preview["error"] is None and "could not be kept" not in preview["yaml"]
+    assert "# travel is the time" in preview["yaml"] or path == TIFFIN
+
+
+def test_file_in_another_style(spec):
+    """Everything in one line cannot be changed in place, but the result is still right."""
+    text = json.dumps({"version": 1, "loads": {"dgn": DC, "topic": "L/{instance}"}})[:-1] + (
+        ', "lights": {1: {"name": "A"}, 2: {"name": "B"}}}')
+    coach = Coach(spec, config=YAML(typ="safe").load(text), text=text)
+    assert list(devices(coach)) == ["light/1", "light/2"]
+    coach.finder.change_device("light/1", {"state": "removed"})
+    assert list(YAML(typ="safe").load(coach.finder.preview()["yaml"])["lights"]) == [2]
+
 
 def with_page(finder, password, test):
     async def go():
