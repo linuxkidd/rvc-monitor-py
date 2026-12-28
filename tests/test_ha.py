@@ -892,6 +892,16 @@ def test_repeats_come_before_a_sensor_expires(coach):
     assert max(b - a for a, b in zip(sent, sent[1:])) <= 31 and 100 <= max(sent) < 170
 
 
+def test_lock_that_is_locked_already_is_locked_again(coach):
+    """The coach can be wrong about a lock that was turned by hand."""
+    sent = []
+    commander = rvc2ha.Commander(coach.config, lambda kind, dgn, data: sent.append((dgn, data.hex().upper())))
+    coach.engine.feed("LOCK_STATUS", {"instance": 1, "lock status definition": "locked"}, coach.now)
+    for payload in ("LOCK", "LOCK", "UNLOCK"):
+        assert commander.handle("CPCOMMAND/LOCK/1", payload, coach.now)
+    assert sent == [("1FEE4", "0101FFFFFFFFFFFF")] * 2 + [("1FEE4", "0100FFFFFFFFFFFF")]
+
+
 def test_texts_of_sensors(coach):
     found = {e["name"]: e for t, e in discover(coach).items() if "/sensor/" in t}
     assert found["Front AC"]["options"] == ["on", "shed", "off"] and found["Front AC"]["device_class"] == "enum"
@@ -910,7 +920,8 @@ def test_groups_and_locks(coach):
         parts = [t for t, e in found.items() if e.get("unique_id") in whole["group"]]
         assert len(parts) == len(whole["group"]) == members and topic not in parts
         assert max(map(order.index, parts)) < order.index(topic)        # described first
-    assert {e["name"] for t, e in found.items() if "/lock/" in t and "optimistic" in e} == {"All Lock"}
+    # Both buttons of a lock stay usable: it can also be turned by hand, which the coach does not see
+    assert all(e["optimistic"] == "true" and e["state_topic"] for t, e in found.items() if "/lock/" in t)
     assert all(e["origin"]["name"] == "rvc2ha" for e in found.values())
 
 
