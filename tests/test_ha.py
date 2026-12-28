@@ -12,7 +12,7 @@ rvc2ha = importlib.util.module_from_spec(module_spec)
 module_spec.loader.exec_module(rvc2ha)
 
 COACHES = sorted((ROOT / "etc" / "rvc" / "coaches").glob("*.yml"))
-TIFFIN = ROOT / "etc" / "rvc" / "coaches" / "tiffin-allegro-bus-2018.yml"
+TIFFIN = ROOT / "etc" / "rvc" / "coaches" / "tiffin-allegro-bus-2018-45opp.yml"
 
 
 class Coach:
@@ -837,6 +837,59 @@ def test_unlock_cancels_the_rest_of_lock(bus):
 def test_shade_command(bus):
     assert bus.do("WINDOW_SHADE/3", "3 133") and bus.do("WINDOW_SHADE/3", "3 4")
     assert [d.hex().upper() for _, _, d in bus.raw] == ["03FFC8850E00FFFF", "03FF00040000FFFF"]
+
+
+def custom(spec, **sections):
+    """A small coach with these sections: (coach, bus)."""
+    config = dict({"version": 1, "loads": {"dgn": "DC_DIMMER_STATUS_3"}}, **sections)
+    rvc2ha.check_config(config)
+    coach = Coach(spec, config)
+    return coach, Bus(coach, spec)
+
+
+def test_reversed_shade(spec):
+    """Coaches before 2018. window_shade.pl sends 69 for up and 133 for down."""
+    coach, bus = custom(spec, shades={"topic": "WINDOW_SHADE/{instance}", "reverse": True, "instances": {
+        3: {}, 4: {"reverse": False}}})
+    assert bus.do("WINDOW_SHADE/3", "3 133") and bus.do("WINDOW_SHADE/3", "3 69") and bus.do("WINDOW_SHADE/3", "3 4")
+    assert bus.do("WINDOW_SHADE/4", "4 133")
+    assert [d.hex().upper() for _, _, d in bus.raw] == [
+        "03FFC8451E00FFFF", "03FFC8851E00FFFF", "03FF00040000FFFF", "04FFC8851E00FFFF"]
+    for data in ("03FFC8451E00FFFF", "03FFC8851E00FFFF"):
+        coach.can("1FEDF", data)
+    assert [state for _, state in coach.take()] == ["opening", "closing"]
+    coach.engine.feed("WINDOW_SHADE_CONTROL_STATUS", {
+        "instance": 3, "motor status definition": "active", "forward status definition": "inactive",
+        "reverse status definition": "active"}, coach.now)
+    assert coach.take() == [("CP/WINDOW_SHADE/3", "opening")]
+
+
+def test_lock_with_two_loads(spec):
+    """Coaches from 2019 on. The bytes of dc_dimmer_pair.pl, with --command 1 --duration 1."""
+    coach, bus = custom(spec, locks={6: {"name": "Cargo", "lock_load": 123, "unlock_load": 124}})
+    assert bus.do("LOCK/6", "LOCK") and bus.do("LOCK/6", "UNLOCK")
+    assert [(d, b.hex().upper()) for _, d, b in bus.raw] == [("1FEDB", data) for data in (
+        "7CFF00030000FFFF", "7BFFC8010100FFFF", "7BFF00030000FFFF", "7CFFC8010100FFFF")]
+    for load, level in ((123, 100), (123, 0), (124, 100), (124, 0)):
+        coach.load(load, level)
+    assert coach.take() == [("CP/LOCK/6", "LOCKED"), ("CP/LOCK/6", "UNLOCKED")]
+
+
+@pytest.mark.parametrize("lock", [
+    {"lock_load": 123}, {"lock_load": 123, "unlock_load": 124, "instances": [1]}, {"lock_load": 123, "unlock_load": 123}])
+def test_lock_loads_are_checked(spec, lock):
+    with pytest.raises(rvc2ha.ConfigError):
+        custom(spec, locks={6: dict(lock, name="Cargo")})
+
+
+def test_floor_that_accepts_any_temperature(spec):
+    """2015 and 2016. The bytes of floor_heat.pl direct."""
+    _, bus = custom(spec, climate=[{"topic": "CLIMATE/1", "thermostat": 1, "ambient": 1, "range": [72, 104],
+                                    "command": "FLOOR/{what}/1"}])
+    assert bus.do("FLOOR/SET/1", "88") and bus.do("FLOOR/MODE/1", "heat") and bus.do("FLOOR/MODE/1", "off")
+    assert [(d, b.hex().upper()) for _, d, b in bus.raw] == [("1FEF9", data) for data in (
+        "01FFFF0326FFFF00", "01F2FFFFFFFFFF00", "01F0FFFFFFFFFF00")]
+    assert not bus.do("FLOOR/SET/1", "71") and not bus.do("FLOOR/SET/1", "105") and not bus.do("FLOOR/SET/1", "x")
 
 
 def test_panel_command(bus):

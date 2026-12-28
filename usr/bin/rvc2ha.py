@@ -67,6 +67,7 @@ LIMITS = {"min_interval", "deadband"}
 ENTITY = {"id", "unique_id", "name", "device", "icon", "extra"}
 # How a cover moves, and how that is shown
 MOVES = {"travel", "run", "estimate", "position", "optimistic"}
+SHADE = MOVES | {"reverse"}
 SECTIONS = {
     # section: (required keys, optional keys)
     "status": ({"dgn", "topic"}, {"base", "value", "fields", "pass", "when", "data_prefix",
@@ -79,7 +80,7 @@ SECTIONS = {
 }
 SINGLE = {
     "loads": ({"dgn"}, {"topic", "ignore"}),
-    "shades": ({"topic"}, {"instances"} | MOVES),
+    "shades": ({"topic"}, {"instances"} | SHADE),
     "panels": ({"topic", "groups"}, {"all"}),
     "transfer_switch": ({"topic", "dgn", "sources"}, set()),
     "generator": ({"command", "start", "stop"}, {"prime_time", "start_time", "stop_time"}),
@@ -87,7 +88,8 @@ SINGLE = {
     "discovery": ({"node", "main_device"}, {"prefix", "unique_ids", "device", "device_ids", "availability"}),
 }
 # Sections with an entity for each number
-NUMBERED = {"lights": {"dimmable"}, "switches": {"ac_load"}, "fans": set(), "locks": {"instances"}}
+NUMBERED = {"lights": {"dimmable"}, "switches": {"ac_load"}, "fans": set(),
+            "locks": {"instances", "lock_load", "unlock_load"}}
 SETTINGS = {"version", "name", "base", "command_base", "refresh", "timeout"}
 VALUE_KEYS = {"field", "map", "default", "na", "scale", "divide_by", "round", "floor",
               "wrap_below", "wrap_add"}
@@ -113,7 +115,7 @@ def shade_settings(shades, instance):
     """What applies to all shades, and what is different for this one."""
     instances = shades.get("instances")
     own = instances.get(instance) if isinstance(instances, dict) else None
-    return dict({key: shades[key] for key in MOVES & shades.keys()}, **own or {})
+    return dict({key: shades[key] for key in SHADE & shades.keys()}, **own or {})
 
 
 def run_time(item):
@@ -149,7 +151,10 @@ def check_config(config):
     for section, key in (("shades", "instances"), ("panels", "groups")):
         items = config.get(section, {}).get(key)
         for number_, item in items.items() if isinstance(items, dict) else []:
-            check_keys("{}[{}]".format(section, number_), item, set(), ENTITY | (MOVES if section == "shades" else set()))
+            check_keys("{}[{}]".format(section, number_), item, set(), ENTITY | (SHADE if section == "shades" else set()))
+    for key, item in config.get("locks", {}).items():
+        if len({"lock_load", "unlock_load"} & item.keys()) == 1 or "lock_load" in item and "instances" in item:
+            raise ConfigError("locks[{}]: needs lock_load and unlock_load, or instances".format(key))
     for index, group in enumerate(config.get("entities", [])):
         where = "entities[{}]".format(index)
         check_keys(where, group, {"list"}, {"repeat"})
@@ -268,6 +273,9 @@ def load_users(config):
     for zone in config.get("climate", []):
         if "heat_load" in zone:
             yield zone["topic"], [zone["heat_load"]]
+    for key, item in config.get("locks", {}).items():
+        if "lock_load" in item:
+            yield "locks[{}]".format(key), [item["lock_load"], item["unlock_load"]]
     if "generator" in config:
         yield "generator", [config["generator"]["start"], config["generator"]["stop"]]
 
@@ -481,6 +489,13 @@ class Shade(Cover):
         super().__init__(item)
         self.running = False
         self.until = None
+        self.reverse = item.get("reverse", False)
+
+    def go(self, direction, now):
+        """The direction as the controller calls it."""
+        if self.reverse:
+            direction = "closing" if direction == "opening" else "opening"
+        self.move(direction, now)
 
 
 class Diagnostics:
@@ -719,6 +734,10 @@ class Engine:
         for item, cover in self.covers:
             for load in (item["open"], item["close"]):
                 self.load_handlers[load] = (self.cover, (item, cover))
+        for key, item in config.get("locks", {}).items():
+            for load in (item.get("lock_load"), item.get("unlock_load")):
+                if load is not None:
+                    self.load_handlers[load] = (self.lock_loads, (key, item))
         for zone in config.get("climate", []):
             self.add_zone(zone)
         if "loads" in config:
@@ -887,6 +906,13 @@ class Engine:
         if running or all(load in self.levels for load in fan["speeds"]):
             self.publish(fan["topic"], max(running, default=0), now, event=True)
 
+    def lock_loads(self, key_and_item, now):
+        """These are only on for a moment. The last one tells the state."""
+        key, item = key_and_item
+        locking, unlocking = (bool(self.levels.get(item[name])) for name in ("lock_load", "unlock_load"))
+        if locking != unlocking:
+            self.publish("LOCK/{}".format(key), "LOCKED" if locking else "UNLOCKED", now, event=True)
+
     def cover(self, item_and_cover, now):
         item, cover = item_and_cover
         if self.levels.get(item["open"]):
@@ -941,7 +967,7 @@ class Engine:
         if command in Shade.COMMANDS:
             duration = number(message.get("duration"))
             shade.until = now + (duration if duration and duration < 251 else 30)
-            shade.move(Shade.COMMANDS[command], now)
+            shade.go(Shade.COMMANDS[command], now)
             self.publish_shade(instance, shade, now)
         elif command == Shade.STOP:
             shade.until = None
@@ -956,7 +982,7 @@ class Engine:
                   for k in ("motor", "forward", "reverse")]
         if active[0] and (active[1] or active[2]):
             shade.running = True
-            shade.move("opening" if active[1] else "closing", now)
+            shade.go("opening" if active[1] else "closing", now)
             self.publish_shade(instance, shade, now)
             return
         if shade.running:
@@ -1436,6 +1462,12 @@ class Commander:
             return False
         # A later command replaces what is left of an earlier one
         self.waiting = [item for item in self.waiting if item[1] != "locks"]
+        item = self.config["locks"][lock]
+        if "lock_load" in item:
+            on, off = item["lock_load"], item["unlock_load"]
+            if payload == "UNLOCK":
+                on, off = off, on
+            return self.run("locks", on, [off], self.ON_DURATION, 1)
         for place, instance in enumerate(self.config["locks"][lock].get("instances", [lock])):
             data = bytes([instance, payload == "LOCK"]) + b"\xff" * 6
             self.waiting.append((now + place * self.LOCK_GAP, "locks", lock, "1FEE4", data))
@@ -1449,9 +1481,12 @@ class Commander:
         if shade is None or len(words) != 2 or words[0] != rest or words[1] not in ("133", "69", "4"):
             return False
         moving = words[1] != "4"
-        duration = min(math.ceil(run_time(shade_settings(shades, shade))), 240) if moving else 0
+        settings, command = shade_settings(shades, shade), int(words[1])
+        duration = min(math.ceil(run_time(settings)), 240) if moving else 0
+        if moving and settings.get("reverse"):
+            command = {133: 69, 69: 133}[command]
         self.send("shades", "1FEDF", bytes([
-            shade, 0xFF, 200 if moving else 0, int(words[1]), duration, 0, 0xFF, 0xFF]))
+            shade, 0xFF, 200 if moving else 0, command, duration, 0, 0xFF, 0xFF]))
         return True
 
     def panel(self, rest, payload, now):
@@ -1496,8 +1531,17 @@ class Commander:
 
     def floor(self, rest, payload, now):
         what, zone = self.zone("FLOOR", rest)
-        if zone is None or "steps" not in zone:
+        if zone is None:
             return False
+        if what == "SET" and "steps" not in zone:       # the coach accepts any temperature
+            low, high = zone.get("range", [50, 86])
+            wanted = number(payload)
+            if wanted is None or not low <= wanted <= high:
+                return False
+            raw = int(((wanted - 32) * 5 / 9 + 273) / 0.03125)
+            self.send("floors", "1FEF9", bytes([zone["thermostat"], 0xFF, 0xFF])
+                      + raw.to_bytes(2, "little") + b"\xff\xff\x00")
+            return True
         if what == "SET":
             # The engine keeps the target, and calls step() when it is needed
             wanted = number(payload)

@@ -81,9 +81,34 @@ time the coach sends it, to keep the Home Assistant database small. Many loads a
 coach when they change. These are repeated from memory while the coach is heard, and are taken over from
 the retained topics after a restart.
 
-Loads and instances differ between coaches, so they are in a definition file. Copy the closest one from
-`etc/rvc/coaches/` to `/etc/rvc/coach.yml` and change the numbers. The settings are explained at the top
-of that file.
+Loads and instances differ between coaches, so they are in a definition file. Copy the one for your floor plan,
+or else the closest one, from `etc/rvc/coaches/` to `/etc/rvc/coach.yml`, and change what is different. The
+settings are explained in `tiffin-allegro-bus-2018-45opp.yml`.
+
+| Coach | Years |
+|---|---|
+| Tiffin Allegro Bus | 2014 to 2019 |
+| Tiffin Phaeton | 2015 to 2019, 2021 |
+| Tiffin Zephyr | 2018 |
+| Tiffin Allegro RED | 2015 to 2020 |
+| Tiffin Allegro Breeze | 2018 to 2020 |
+| Tiffin Allegro Open Road | 2015 to 2019 |
+| Tiffin Wayfarer | 2018 |
+| VanLeigh Beacon | 2018 to 2020 |
+| VanLeigh Vilano | 2017 to 2020 |
+
+**Only `tiffin-allegro-bus-2018-45opp.yml`, a 45OPP, was made and tested on a real coach.** The others were made by
+`tools/make_coaches.py` from the floor plan list of CoachProxy, with every option that the model could have, and
+are named after the model, year and floor plan. Some have devices that your coach does not have, and optional or
+later changes can be missing or wrong. So:
+
+1. Run it without `--commands` first. Use the switches of the coach, and compare what you see.
+2. Remove what your coach does not have, and correct the rest. `rvcdiscover.py`, below, helps to find loads.
+3. Then allow commands, and try each motor while you can see it. Shades, vents, lifts and awnings run for a fixed
+   time until you enter the measured one.
+
+Slides, steps and levelling jacks are not in these files on purpose. If you got one right on your coach, please
+send it: remove the line "Made by tools/make_coaches.py", so that it is not overwritten.
 
 ```
 rvc2ha.py --check -c coach.yml                     # check the file
@@ -120,7 +145,7 @@ A `diagnostics` section lists the modules of the coach by source address. Home A
 that they report, modules that stopped sending, and overcurrents. Many load controllers do not report
 overcurrents, so no alarm does not prove that there is none.
 
-Contributions of definition files for other coaches are welcome.
+Corrections and definition files for other coaches are welcome.
 
 ## Finding the loads of your coach
 

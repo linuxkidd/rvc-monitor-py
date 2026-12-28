@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Coach definition for rvc2ha.py: 2016 Tiffin Allegro Open Road 35QBA
+#
+# Made by tools/make_coaches.py from the floor plan list of CoachProxy, with every option.
+#
+# NOT TESTED ON THIS COACH. It is a starting point: remove what your coach does not
+# have, and correct what is wrong. The settings are explained in
+# tiffin-allegro-bus-2018-45opp.yml. Start without --commands, and only allow commands once
+# the states are right. Then try each motor while you can see it.
+#
+# travel is the time that a motor is switched on. Once you have measured the real time,
+# also add 'estimate: true' and 'position: true' to see how far it is open.
+#
+# Left out, because a load can only be used once:
+#   Ceiling Fan (load 35, load 36): load 35 is already the Main Sconce light
+
+version: 1
+name: 2016 Tiffin Allegro Open Road 35QBA
+base: CP
+refresh: 30
+timeout: 60
+
+status:
+  - dgn: TANK_STATUS
+    topic: TANK/{instance}
+    value: {field: relative level, divide_by: resolution, scale: 100, round: 0}
+
+  - dgn: DC_SOURCE_STATUS_1
+    topic: BATTERY_VOLTS/{target}
+    instances: {1: House}
+    value: dc voltage
+    deadband: 0.05
+
+loads:
+  dgn: DC_DIMMER_STATUS_3
+  topic: DC_DIMMER_STATUS_3/{instance}
+
+lights:
+  1: {name: Bedroom Ceiling, device: Bedroom}
+  2: {name: Main Ceiling, device: Main}
+  3: {name: Main Task, device: Main}
+  4: {name: Main Hall, device: Main}
+  5: {name: Main Entry, device: Main}
+  6: {name: Mid Bath Ceiling, device: Mid Bath}
+  8: {name: Main Floor, device: Main}
+  22: {name: Exterior Porch, device: Exterior}
+  34: {name: Main Dinette, device: Main}
+  35: {name: Main Sconce, device: Main}
+  36: {name: Main TV Accent, device: Main}
+
+switches:
+  19: {name: Water Pump, icon: "mdi:water-pump"}
+  23: {name: Electric Water Heat, device: Water Heater, icon: "mdi:heating-coil"}
+  24: {name: Fuel Water Heat, device: Water Heater, icon: "mdi:fire"}
+
+fans:
+  27: {name: Vent Fan, device: Galley}
+  30: {name: Vent Fan, device: Mid Bath}
+
+covers:
+  - {name: Vent Lid, device: Galley, topic: VENT/1, open: 25, close: 26, travel: 20, class: damper}
+  - {name: Vent Lid, device: Mid Bath, topic: VENT/2, open: 28, close: 29, travel: 20, class: damper}
+
+panels:
+  topic: PANEL/{group}
+  all: 126
+  groups:
+    126: {name: All Panels}
+
+diagnostics:
+  modules: {}
+
+entities:
+  - list:
+      - {component: sensor, id: housebattery, name: House Battery, icon: "mdi:battery", topic: BATTERY_VOLTS/House, kind: voltage}
+      - {component: sensor, id: tank-0, name: Fresh Tank, topic: TANK/0, kind: percent}
+      - {component: sensor, id: tank-1, name: Black Tank, topic: TANK/1, kind: percent}
+      - {component: sensor, id: tank-2, name: Grey Tank, topic: TANK/2, kind: percent}
+      - {component: sensor, id: tank-3, name: LPG Tank, topic: TANK/3, kind: percent}
+
+discovery:
+  node: rvc2ha
+  main_device: {identifiers: rvc2ha, name: 2016 Tiffin Allegro Open Road 35QBA, manufacturer: Tiffin, model: Allegro Open Road}

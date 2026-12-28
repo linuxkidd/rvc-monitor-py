@@ -285,6 +285,8 @@ fans:
   32: {name: Vent Fan, device: Rear Bath, unique_id: coachproxy-fan-Rear-Bath-32}
 
 # instances: the locks to operate one after the other, when not the number itself
+# lock_load, unlock_load: the two loads of a lock, for coaches from 2019 on, instead
+# of a lock with its own controller
 locks:
   0: {name: All Lock, device: Exterior, unique_id: coachproxy-locks-All-0}
   1: {name: Door Lock, device: Exterior, unique_id: coachproxy-locks-Door-1}
@@ -331,6 +333,7 @@ covers:
 
 # Shades with their own controller (WINDOW_SHADE_CONTROL_STATUS). A shade can
 # have its own travel, run and so on, instead of the ones for all.
+# reverse: true when up and down are the other way around, as before 2018
 shades:
   topic: WINDOW_SHADE/{instance}
   travel: 30
@@ -385,6 +388,7 @@ panels:
 # link: other thermostats that get the same temperature
 # step_up, step_down: DGN and data that move the coach one of the steps
 # range: lowest and highest temperature to choose, when there are no steps
+# command: starts with FLOOR/ for a floor, and with CLIMATE/ for all others
 climate:
   - {name: Floor, device: Front Zone, topic: CLIMATE/0, thermostat: 0, ambient: 0, heat_load: 37,
      deadband: 0.3, steps: [68, 77, 86, 95, 104], command: "FLOOR/{what}/0",

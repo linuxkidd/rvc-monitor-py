@@ -1,0 +1,295 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Coach definition for rvc2ha.py: 2018 Tiffin Phaeton 40AH
+#
+# Made by tools/make_coaches.py from the floor plan list of CoachProxy, with every option.
+#
+# NOT TESTED ON THIS COACH. It is a starting point: remove what your coach does not
+# have, and correct what is wrong. The settings are explained in
+# tiffin-allegro-bus-2018-45opp.yml. Start without --commands, and only allow commands once
+# the states are right. Then try each motor while you can see it.
+#
+# travel is the time that a motor is switched on. Once you have measured the real time,
+# also add 'estimate: true' and 'position: true' to see how far it is open.
+
+version: 1
+name: 2018 Tiffin Phaeton 40AH
+base: CP
+refresh: 30
+timeout: 60
+
+status:
+  - dgn: TANK_STATUS
+    topic: TANK/{instance}
+    value: {field: relative level, divide_by: resolution, scale: 100, round: 0}
+
+  - dgn: DC_SOURCE_STATUS_SPYDER
+    topic: BATTERY_VOLTS/{target}
+    instances: {1: House, 2: Chassis, 3: House2}
+    value: dc voltage
+    deadband: 0.05
+
+  - dgn: DC_DIMMER_STATUS_3
+    topic: BATTERY_MERGE
+    instances: [143]
+    event: true
+    value: {field: load status, map: {"00": 0, "01": 1}}
+
+  - dgn: GENERATOR_STATUS_1
+    topic: GENERATOR
+    fields:
+      status: status definition
+      runtime: {field: engine run time, scale: 0.016666666666666666, floor: 0.1, round: 1}
+
+  # Shore power is unknown without a measurement: 0 V would look like a
+  # disconnected cable. The generator really has 0 V while it does not run.
+  # GenSet, not Genset: this is the name the Home Assistant entities use
+  - dgn: ATS_AC_STATUS_1
+    topic: ATS_AC_STATUS_1/Shore/input/{leg}
+    when: &shore {input output type definition: input, source: "000"}
+    fields:
+      rms voltage: rms voltage
+      rms current: rms current
+      frequency: frequency
+      fault open ground: &openground {field: fault open ground, map: {"00": 0, "01": 1}, default: 0}
+      fault open neutral: &openneutral {field: fault open neutral, map: {"00": 0, "01": 1}, default: 0}
+      fault reverse polarity: &polarity {field: fault reverse polarity, map: {"00": 0, "01": 1}, default: 0}
+      fault ground current: &groundcurrent {field: fault ground current, map: {"00": 0, "01": 1}, default: 0}
+    min_interval: 5
+    deadband: 0.1
+    stale: {rms voltage: null, rms current: null, frequency: null, fault open ground: 0,
+            fault open neutral: 0, fault reverse polarity: 0, fault ground current: 0}
+  - dgn: ATS_AC_STATUS_1
+    topic: ATS_AC_STATUS_1/GenSet/input/{leg}
+    when: &genset {input output type definition: input, source: "001"}
+    fields:
+      rms voltage: {field: rms voltage, na: 0}
+      rms current: {field: rms current, na: 0}
+      frequency: {field: frequency, na: 0}
+      fault open ground: *openground
+      fault open neutral: *openneutral
+      fault reverse polarity: *polarity
+      fault ground current: *groundcurrent
+    min_interval: 5
+    deadband: 0.1
+    stale: {rms voltage: 0, rms current: 0, frequency: 0, fault open ground: 0,
+            fault open neutral: 0, fault reverse polarity: 0, fault ground current: 0}
+
+  # This transfer switch sends plain VAr, without the RV-C offset of -32000
+  - dgn: ATS_AC_STATUS_3
+    topic: ATS_AC_STATUS_3/Shore/input/{leg}
+    when: *shore
+    fields:
+      waveform definition: waveform definition
+      phase status definition: phase status definition
+      real power: real power
+      reactive power: {field: reactive power, wrap_below: -16000, wrap_add: 32000}
+    min_interval: 5
+  - dgn: ATS_AC_STATUS_3
+    topic: ATS_AC_STATUS_3/GenSet/input/{leg}
+    when: *genset
+    fields:
+      waveform definition: waveform definition
+      phase status definition: phase status definition
+      real power: {field: real power, na: 0}
+      reactive power: {field: reactive power, na: 0, wrap_below: -16000, wrap_add: 32000}
+    min_interval: 5
+
+  - dgn: THERMOSTAT_AMBIENT_STATUS
+    topic: THERMISTOR_TEMP/{target}
+    instances: {2: Front, 3: Mid, 4: Rear, 6: Wet Bay, 7: Generator Bay}
+    value: ambient temp F
+    deadband: 0.3
+
+  - dgn: CHASSIS_MOBILITY_STATUS
+    topic: IGNITION
+    data_prefix: ["F1", "00"]
+    value: {field: ignition switch status, map: {"00": "off"}, default: "on"}
+
+  - dgn: CHASSIS_MOBILITY_STATUS
+    topic: PARKBRAKE
+    data_prefix: ["F2"]
+    value: {field: park brake status, map: {"00": "off"}, default: "on"}
+
+  - dgn: AC_LOAD_STATUS
+    topic: AC_LOAD_STATUS/{instance}
+    instances: {208: Front AC, 209: Front HP, 210: Electric Water Heat, 213: Mid AC, 214: Mid HP, 215: Rear AC, 216: Rear HP}
+    fields:
+      state: {field: operating status, map: {100: "on", 126.5: shed, reserved: shed}, default: "off"}
+      name: target
+
+loads:
+  dgn: DC_DIMMER_STATUS_3
+  topic: DC_DIMMER_STATUS_3/{instance}
+  ignore: [143]
+
+lights:
+  1: {name: Main Ceiling, device: Main, dimmable: true}
+  2: {name: Main Entry, device: Main, dimmable: true}
+  3: {name: Passenger Side Ceiling, device: Passenger Side, dimmable: true}
+  4: {name: Driver Side Ceiling, device: Driver Side, dimmable: true}
+  5: {name: Main Hall, device: Main, dimmable: true}
+  6: {name: Passenger Side Slide, device: Passenger Side, dimmable: true}
+  7: {name: Main Sconce, device: Main, dimmable: true}
+  8: {name: Driver Side Slide, device: Driver Side, dimmable: true}
+  9: {name: Passenger Side Courtesy, device: Passenger Side, dimmable: true}
+  10: {name: Bedroom Courtesy, device: Bedroom, dimmable: true}
+  11: {name: Bedroom Sconce, device: Bedroom, dimmable: true}
+  12: {name: Bedroom Ceiling, device: Bedroom, dimmable: true}
+  14: {name: Passenger Side Task, device: Passenger Side}
+  15: {name: Mid Bath Ceiling, device: Mid Bath}
+  16: {name: Mid Bath Vanity, device: Mid Bath}
+  18: {name: Main TV Accent, device: Main}
+  19: {name: Main Accent, device: Main}
+  73: {name: Exterior Awning, device: Exterior}
+  75: {name: Exterior Door, device: Exterior}
+  87: {name: Passenger Side Map, device: Passenger Side}
+  91: {name: Exterior Road, device: Exterior}
+  92: {name: Exterior Porch, device: Exterior}
+
+switches:
+  125: {name: Water Pump, icon: "mdi:water-pump"}
+  129: {name: Electric Water Heat, ac_load: 210, device: AquaHot, icon: "mdi:heating-coil"}
+  130: {name: Fuel Water Heat, device: AquaHot, icon: "mdi:fire"}
+  131: {name: Engine Pre-Heat, device: AquaHot, icon: "mdi:printer-3d-nozzle-heat"}
+
+fans:
+  25: {name: Vent Fan, device: Galley}
+  29: {name: Vent Fan, device: Mid Bath}
+
+covers:
+  - {name: Vent Lid, device: Galley, topic: VENT/1, open: 26, close: 27, travel: 20, class: damper}
+  - {name: Vent Lid, device: Mid Bath, topic: VENT/2, open: 30, close: 31, travel: 20, class: damper}
+  - {name: Entry Door Awning, device: Exterior, topic: AWNING/121, open: 121, close: 122, travel: 20, class: awning}
+  - {name: TV Lift, device: Main, topic: LIFT/43, open: 43, close: 44, travel: 30}    # option
+  - {name: Bed Lift, device: Bedroom, topic: LIFT/41, open: 41, close: 42, travel: 30}    # option
+
+shades:
+  topic: WINDOW_SHADE/{instance}
+  travel: 30
+  instances:
+    19: {name: Windshield Day Shade, device: Cockpit}
+    20: {name: Windshield Night Shade, device: Cockpit}
+
+speed_fans:
+  - {name: Ceiling Fan, device: Bedroom, topic: CEILINGFAN, speeds: {35: 1, 36: 2}}    # option
+
+panels:
+  topic: PANEL/{group}
+  all: 126
+  groups:
+    126: {name: All Panels}
+    129: {name: Entry Panel}
+    131: {name: Passenger Slide Panel}
+    132: {name: Galley Panel}
+    133: {name: Mid Bath Panel}
+    134: {name: Rear Bath Panel}
+    135: {name: Bedroom Panel}
+    144: {name: Hall Screen Panel}
+    148: {name: Bedroom Screen Panel}
+
+climate:
+  - {name: Floor, device: Front Zone, topic: CLIMATE/0, thermostat: 0, ambient: 0, heat_load: 37,
+     deadband: 0.3, command: "FLOOR/{what}/0", steps: [68, 77, 86, 95, 104],
+     step_up: 1FED9 FF98660F0100D2EA, step_down: 1FED9 FF98660FFFFFD2EA}
+  - {name: Floor, device: Rear Zone, topic: CLIMATE/1, thermostat: 1, ambient: 1, heat_load: 38,
+     deadband: 0.3, command: "FLOOR/{what}/1", steps: [68, 77, 86, 95, 104],
+     step_up: 1FED9 FF98670F0100D2EA, step_down: 1FED9 FF98670FFFFFD2EA}
+  - {name: HeatPump, device: Front Zone, topic: CLIMATE/2, thermostat: 2, air_conditioner: 1,
+     temperature: THERMISTOR_TEMP/Front, command: "CLIMATE/{what}/2", link: [5]}
+  - {name: HeatPump, device: Mid Zone, topic: CLIMATE/3, thermostat: 3, air_conditioner: 2,
+     temperature: THERMISTOR_TEMP/Mid, command: "CLIMATE/{what}/3"}
+  - {name: HeatPump, device: Rear Zone, topic: CLIMATE/4, thermostat: 4, air_conditioner: 3,
+     temperature: THERMISTOR_TEMP/Rear, command: "CLIMATE/{what}/4", link: [6]}
+  - {name: Furnace, device: Front Zone, topic: CLIMATE/5, thermostat: 5, heat_load: 132,
+     temperature: THERMISTOR_TEMP/Front, command: "CLIMATE/{what}/5"}
+  - {name: Furnace, device: Rear Zone, topic: CLIMATE/6, thermostat: 6, heat_load: 133,
+     temperature: THERMISTOR_TEMP/Rear, command: "CLIMATE/{what}/6"}
+
+generator: {command: GENERATOR, start: 83, stop: 84}
+
+diagnostics:
+  modules: {}
+
+transfer_switch:
+  topic: ATS_STATUS/SOURCE
+  dgn: ATS_AC_STATUS_1
+  sources: {"000": Shore, "001": GenSet}
+
+entities:
+  - list:
+      - {component: sensor, id: housebattery, name: House Battery, icon: "mdi:battery", topic: BATTERY_VOLTS/House, kind: voltage}
+      - {component: sensor, id: chassisbattery, name: Chassis Battery, icon: "mdi:battery", topic: BATTERY_VOLTS/Chassis, kind: voltage}
+      - {component: sensor, id: housebattery2, name: House Battery 2, icon: "mdi:battery", topic: BATTERY_VOLTS/House2, kind: voltage}
+      - {component: binary_sensor, id: batterymerge, name: Battery Merge, topic: BATTERY_MERGE,
+         extra: {payload_on: 1, payload_off: 0}}
+      - {component: sensor, id: atssource, name: Source, device: ATS, topic: ATS_STATUS/SOURCE}
+      - {component: binary_sensor, id: ignition, name: Ignition, device: Chassis, topic: IGNITION,
+         extra: {payload_on: "on", payload_off: "off"}}
+      - {component: binary_sensor, id: parkbrake, name: Park Brake, device: Chassis, topic: PARKBRAKE,
+         extra: {payload_on: "on", payload_off: "off"}}
+      - {component: binary_sensor, id: generator, name: Status, device: GenSet, topic: GENERATOR,
+         field: status, extra: {payload_on: running, payload_off: stopped, device_class: running}}
+      - {component: sensor, id: generator_runtime, name: Runtime, device: GenSet, topic: GENERATOR,
+         field: runtime, kind: duration}
+      - {component: button, id: generator_start, name: Start, device: GenSet, command: GENERATOR,
+         extra: {payload_press: start}}
+      - {component: button, id: generator_stop, name: Stop, device: GenSet, command: GENERATOR,
+         extra: {payload_press: stop}}
+      - {component: sensor, id: temperature-front, name: Front Temperature, device: Chassis,
+         topic: THERMISTOR_TEMP/Front, kind: temperature}
+      - {component: sensor, id: temperature-mid, name: Mid Temperature, device: Chassis,
+         topic: THERMISTOR_TEMP/Mid, kind: temperature}
+      - {component: sensor, id: temperature-rear, name: Rear Temperature, device: Chassis,
+         topic: THERMISTOR_TEMP/Rear, kind: temperature}
+      - {component: sensor, id: temperature-wetbay, name: Wet Bay Temperature, device: Chassis,
+         topic: THERMISTOR_TEMP/Wet Bay, kind: temperature}
+      - {component: sensor, id: temperature-generatorbay, name: Generator Bay Temperature, device: Chassis,
+         topic: THERMISTOR_TEMP/Generator Bay, kind: temperature}
+      - {component: sensor, id: ac-load-208, name: Front AC, device: AC Loads, topic: AC_LOAD_STATUS/208, field: state}
+      - {component: sensor, id: ac-load-209, name: Front HP, device: AC Loads, topic: AC_LOAD_STATUS/209, field: state}
+      - {component: sensor, id: ac-load-210, name: Electric Water Heat, device: AC Loads, topic: AC_LOAD_STATUS/210, field: state}
+      - {component: sensor, id: ac-load-213, name: Mid AC, device: AC Loads, topic: AC_LOAD_STATUS/213, field: state}
+      - {component: sensor, id: ac-load-214, name: Mid HP, device: AC Loads, topic: AC_LOAD_STATUS/214, field: state}
+      - {component: sensor, id: ac-load-215, name: Rear AC, device: AC Loads, topic: AC_LOAD_STATUS/215, field: state}
+      - {component: sensor, id: ac-load-216, name: Rear HP, device: AC Loads, topic: AC_LOAD_STATUS/216, field: state}
+      - {component: sensor, id: tank-0, name: Fresh Tank, topic: TANK/0, kind: percent}
+      - {component: sensor, id: tank-1, name: Black Tank, topic: TANK/1, kind: percent}
+      - {component: sensor, id: tank-2, name: Grey Tank, topic: TANK/2, kind: percent}
+      - {component: sensor, id: tank-3, name: LPG Tank, topic: TANK/3, kind: percent}
+
+  # Both legs of shore power and of the generator
+  - repeat:
+      - {source: Shore, id: shore, n: 1, leg: 0}
+      - {source: Shore, id: shore, n: 2, leg: 1}
+      - {source: GenSet, id: genset, n: 1, leg: 0}
+      - {source: GenSet, id: genset, n: 2, leg: 1}
+    list:
+      - {component: sensor, id: "{id}voltage{n}", name: "Leg {n} Voltage", device: "{source}",
+         icon: "mdi:sine-wave", topic: "ATS_AC_STATUS_1/{source}/input/{leg}", field: rms voltage, kind: voltage}
+      - {component: sensor, id: "{id}current{n}", name: "Leg {n} Current", device: "{source}",
+         icon: "mdi:current-ac", topic: "ATS_AC_STATUS_1/{source}/input/{leg}", field: rms current, kind: current}
+      - {component: sensor, id: "{id}frequency{n}", name: "Leg {n} Frequency", device: "{source}",
+         icon: "mdi:sine-wave", topic: "ATS_AC_STATUS_1/{source}/input/{leg}", field: frequency, kind: frequency}
+      - {component: sensor, id: "{id}waveform{n}", name: "Leg {n} Waveform", device: "{source}",
+         topic: "ATS_AC_STATUS_3/{source}/input/{leg}", field: waveform definition}
+      - {component: sensor, id: "{id}phase{n}", name: "Leg {n} Phase", device: "{source}",
+         topic: "ATS_AC_STATUS_3/{source}/input/{leg}", field: phase status definition}
+      - {component: sensor, id: "{id}realpower{n}", name: "Leg {n} Real Power", device: "{source}",
+         topic: "ATS_AC_STATUS_3/{source}/input/{leg}", field: real power, kind: power}
+      - {component: sensor, id: "{id}reactivepower{n}", name: "Leg {n} Reactive Power", device: "{source}",
+         topic: "ATS_AC_STATUS_3/{source}/input/{leg}", field: reactive power, kind: reactive_power}
+      - {component: binary_sensor, id: "{id}openground{n}", name: "Leg {n} Open Ground", device: "{source}",
+         topic: "ATS_AC_STATUS_1/{source}/input/{leg}", field: fault open ground,
+         extra: &fault {device_class: safety, entity_category: diagnostic, payload_on: "1", payload_off: "0"}}
+      - {component: binary_sensor, id: "{id}openneutral{n}", name: "Leg {n} Open Neutral", device: "{source}",
+         topic: "ATS_AC_STATUS_1/{source}/input/{leg}", field: fault open neutral, extra: *fault}
+      - {component: binary_sensor, id: "{id}openreversepolarity{n}", name: "Leg {n} Reverse Polarity",
+         device: "{source}", topic: "ATS_AC_STATUS_1/{source}/input/{leg}", field: fault reverse polarity,
+         extra: *fault}
+      - {component: binary_sensor, id: "{id}groundcurrent{n}", name: "Leg {n} Ground Current", device: "{source}",
+         topic: "ATS_AC_STATUS_1/{source}/input/{leg}", field: fault ground current, extra: *fault}
+
+discovery:
+  node: rvc2ha
+  main_device: {identifiers: rvc2ha, name: 2018 Tiffin Phaeton 40AH, manufacturer: Tiffin, model: Phaeton}
