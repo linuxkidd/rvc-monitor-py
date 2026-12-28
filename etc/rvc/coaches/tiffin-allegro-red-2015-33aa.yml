@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Coach definition for rvc2ha.py: 2015 Tiffin Allegro RED 33AA
+#
+# Made by tools/make_coaches.py from the floor plan list of CoachProxy, with every option.
+#
+# NOT TESTED ON THIS COACH. It is a starting point: remove what your coach does not
+# have, and correct what is wrong. The settings are explained in
+# tiffin-allegro-bus-2018.yml. Start without --commands, and only allow commands once
+# the states are right. Then try each motor while you can see it.
+#
+# travel is the time that a motor is switched on. Once you have measured the real time,
+# also add 'estimate: true' and 'position: true' to see how far it is open.
+
+version: 1
+name: 2015 Tiffin Allegro RED 33AA
+base: CP
+refresh: 30
+timeout: 60
+
+status:
+  - dgn: TANK_STATUS
+    topic: TANK/{instance}
+    value: {field: relative level, divide_by: resolution, scale: 100, round: 0}
+
+  - dgn: DC_SOURCE_STATUS_1
+    topic: BATTERY_VOLTS/{target}
+    instances: {1: House}
+    value: dc voltage
+    deadband: 0.05
+
+  - dgn: GENERATOR_STATUS_1
+    topic: GENERATOR
+    fields:
+      status: status definition
+      runtime: {field: engine run time, scale: 0.016666666666666666, floor: 0.1, round: 1}
+
+loads:
+  dgn: DC_DIMMER_STATUS_3
+  topic: DC_DIMMER_STATUS_3/{instance}
+
+lights:
+  1: {name: Main Ceiling, device: Main}
+  2: {name: Main Entry, device: Main}
+  3: {name: Passenger Side Ceiling, device: Passenger Side}
+  4: {name: Driver Side Ceiling, device: Driver Side}
+  5: {name: Main Hall, device: Main}
+  6: {name: Passenger Side Slide, device: Passenger Side}
+  7: {name: Main Sconce, device: Main}
+  8: {name: Main Galley, device: Main}
+  9: {name: Driver Side Courtesy, device: Driver Side}
+  10: {name: Bedroom Courtesy, device: Bedroom}
+  11: {name: Bedroom Sconce, device: Bedroom}
+  12: {name: Bedroom Ceiling, device: Bedroom}
+  13: {name: Rear Bath Ceiling, device: Rear Bath}
+  14: {name: Main Task, device: Main}
+  15: {name: Mid Bath Ceiling, device: Mid Bath}
+  16: {name: Mid Bath Vanity, device: Mid Bath}
+  17: {name: Rear Bath Vanity, device: Rear Bath}
+  18: {name: Main TV Accent, device: Main}
+  19: {name: Main Accent, device: Main}
+  20: {name: Bedroom Accent, device: Bedroom}
+  21: {name: Exterior Road, device: Exterior}
+  22: {name: Exterior Porch, device: Exterior}
+  28: {name: Closet Ceiling, device: Closet}
+  95: {name: Exterior Door, device: Exterior}
+  96: {name: Exterior Cargo, device: Exterior}
+
+switches:
+  93: {name: Water Pump, icon: "mdi:water-pump"}
+  23: {name: Electric Water Heat, device: Water Heater, icon: "mdi:heating-coil"}
+  24: {name: Fuel Water Heat, device: Water Heater, icon: "mdi:fire"}
+
+fans:
+  25: {name: Vent Fan, device: Galley}
+  29: {name: Vent Fan, device: Mid Bath}
+
+covers:
+  - {name: Vent Lid, device: Galley, topic: VENT/1, open: 26, close: 27, travel: 20, class: damper}
+  - {name: Vent Lid, device: Mid Bath, topic: VENT/2, open: 30, close: 31, travel: 20, class: damper}
+  - {name: Entry Door Awning, device: Exterior, topic: AWNING/98, open: 98, close: 97, travel: 20, class: awning}
+  - {name: Patio Awning, device: Exterior, topic: AWNING/100, open: 100, close: 99, travel: 20, class: awning}
+  - {name: TV Lift, device: Main, topic: LIFT/43, open: 43, close: 44, travel: 30}    # option
+  - {name: Bed Lift, device: Bedroom, topic: LIFT/41, open: 41, close: 42, travel: 30}    # option
+
+speed_fans:
+  - {name: Ceiling Fan, device: Bedroom, topic: CEILINGFAN, speeds: {35: 1, 36: 2}}    # option
+
+panels:
+  topic: PANEL/{group}
+  all: 126
+  groups:
+    126: {name: All Panels}
+
+diagnostics:
+  modules: {}
+
+entities:
+  - list:
+      - {component: sensor, id: housebattery, name: House Battery, icon: "mdi:battery", topic: BATTERY_VOLTS/House, kind: voltage}
+      - {component: binary_sensor, id: generator, name: Status, device: GenSet, topic: GENERATOR,
+         field: status, extra: {payload_on: running, payload_off: stopped, device_class: running}}
+      - {component: sensor, id: generator_runtime, name: Runtime, device: GenSet, topic: GENERATOR,
+         field: runtime, kind: duration}
+      - {component: sensor, id: tank-0, name: Fresh Tank, topic: TANK/0, kind: percent}
+      - {component: sensor, id: tank-1, name: Black Tank, topic: TANK/1, kind: percent}
+      - {component: sensor, id: tank-2, name: Grey Tank, topic: TANK/2, kind: percent}
+      - {component: sensor, id: tank-3, name: LPG Tank, topic: TANK/3, kind: percent}
+
+discovery:
+  node: rvc2ha
+  main_device: {identifiers: rvc2ha, name: 2015 Tiffin Allegro RED 33AA, manufacturer: Tiffin, model: Allegro RED}

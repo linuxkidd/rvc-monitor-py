@@ -1,0 +1,124 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Coach definition for rvc2ha.py: 2018 Tiffin Allegro Open Road 31MA
+#
+# Made by tools/make_coaches.py from the floor plan list of CoachProxy, with every option.
+#
+# NOT TESTED ON THIS COACH. It is a starting point: remove what your coach does not
+# have, and correct what is wrong. The settings are explained in
+# tiffin-allegro-bus-2018.yml. Start without --commands, and only allow commands once
+# the states are right. Then try each motor while you can see it.
+#
+# travel is the time that a motor is switched on. Once you have measured the real time,
+# also add 'estimate: true' and 'position: true' to see how far it is open.
+
+version: 1
+name: 2018 Tiffin Allegro Open Road 31MA
+base: CP
+refresh: 30
+timeout: 60
+
+status:
+  - dgn: TANK_STATUS
+    topic: TANK/{instance}
+    value: {field: relative level, divide_by: resolution, scale: 100, round: 0}
+
+  - dgn: DC_SOURCE_STATUS_1
+    topic: BATTERY_VOLTS/{target}
+    instances: {1: House, 2: Chassis}
+    value: dc voltage
+    deadband: 0.05
+
+  - dgn: THERMOSTAT_AMBIENT_STATUS
+    topic: THERMISTOR_TEMP/{target}
+    instances: {0: Front, 1: Mid, 2: Rear}
+    value: ambient temp F
+    deadband: 0.3
+
+  - dgn: AC_LOAD_STATUS
+    topic: AC_LOAD_STATUS/{instance}
+    instances: {208: Front AC, 209: Front HP, 213: Mid AC, 214: Mid HP, 215: Rear AC, 216: Rear HP}
+    fields:
+      state: {field: operating status, map: {100: "on", 126.5: shed, reserved: shed}, default: "off"}
+      name: target
+
+loads:
+  dgn: DC_DIMMER_STATUS_3
+  topic: DC_DIMMER_STATUS_3/{instance}
+
+lights:
+  1: {name: Main Ceiling, device: Main}
+  2: {name: Main Entry, device: Main}
+  3: {name: Driver Side Task, device: Driver Side}
+  4: {name: Main Hall, device: Main}
+  5: {name: Bedroom Ceiling, device: Bedroom}
+  6: {name: Mid Bath Ceiling, device: Mid Bath}
+  8: {name: Main Floor, device: Main}
+  9: {name: Driver Side Dinette, device: Driver Side}
+  10: {name: Driver Side Sconce, device: Driver Side}
+  11: {name: Main TV Accent, device: Main}
+  12: {name: Exterior Awning, device: Exterior}
+  94: {name: Exterior Porch, device: Exterior}
+
+switches:
+  93: {name: Water Pump, icon: "mdi:water-pump"}
+  95: {name: Electric Water Heat, device: Water Heater, icon: "mdi:heating-coil"}
+  96: {name: Fuel Water Heat, device: Water Heater, icon: "mdi:fire"}
+
+fans:
+  23: {name: Vent Fan, device: Galley}
+  19: {name: Vent Fan, device: Mid Bath}
+
+covers:
+  - {name: Vent Lid, device: Galley, topic: VENT/1, open: 21, close: 22, travel: 20, class: damper}
+  - {name: Vent Lid, device: Mid Bath, topic: VENT/2, open: 17, close: 18, travel: 20, class: damper}
+  - {name: Patio Awning, device: Exterior, topic: AWNING/97, open: 97, close: 98, travel: 20, class: awning}
+
+speed_fans:
+  - {name: Ceiling Fan, device: Bedroom, topic: CEILINGFAN, speeds: {33: 1, 34: 2}}    # option
+
+panels:
+  topic: PANEL/{group}
+  all: 126
+  groups:
+    126: {name: All Panels}
+
+climate:
+  - {name: HeatPump, device: Front Zone, topic: CLIMATE/0, thermostat: 0, air_conditioner: 1,
+     temperature: THERMISTOR_TEMP/Front, command: "CLIMATE/{what}/0", link: [3]}
+  - {name: HeatPump, device: Mid Zone, topic: CLIMATE/1, thermostat: 1, air_conditioner: 2,
+     temperature: THERMISTOR_TEMP/Mid, command: "CLIMATE/{what}/1"}
+  - {name: HeatPump, device: Rear Zone, topic: CLIMATE/2, thermostat: 2, air_conditioner: 3,
+     temperature: THERMISTOR_TEMP/Rear, command: "CLIMATE/{what}/2", link: [4]}
+  - {name: Furnace, device: Front Zone, topic: CLIMATE/3, thermostat: 3,
+     temperature: THERMISTOR_TEMP/Front, command: "CLIMATE/{what}/3"}
+  - {name: Furnace, device: Rear Zone, topic: CLIMATE/4, thermostat: 4,
+     temperature: THERMISTOR_TEMP/Rear, command: "CLIMATE/{what}/4"}
+
+diagnostics:
+  modules: {}
+
+entities:
+  - list:
+      - {component: sensor, id: housebattery, name: House Battery, icon: "mdi:battery", topic: BATTERY_VOLTS/House, kind: voltage}
+      - {component: sensor, id: chassisbattery, name: Chassis Battery, icon: "mdi:battery", topic: BATTERY_VOLTS/Chassis, kind: voltage}
+      - {component: sensor, id: temperature-front, name: Front Temperature, device: Chassis,
+         topic: THERMISTOR_TEMP/Front, kind: temperature}
+      - {component: sensor, id: temperature-mid, name: Mid Temperature, device: Chassis,
+         topic: THERMISTOR_TEMP/Mid, kind: temperature}
+      - {component: sensor, id: temperature-rear, name: Rear Temperature, device: Chassis,
+         topic: THERMISTOR_TEMP/Rear, kind: temperature}
+      - {component: sensor, id: ac-load-208, name: Front AC, device: AC Loads, topic: AC_LOAD_STATUS/208, field: state}
+      - {component: sensor, id: ac-load-209, name: Front HP, device: AC Loads, topic: AC_LOAD_STATUS/209, field: state}
+      - {component: sensor, id: ac-load-213, name: Mid AC, device: AC Loads, topic: AC_LOAD_STATUS/213, field: state}
+      - {component: sensor, id: ac-load-214, name: Mid HP, device: AC Loads, topic: AC_LOAD_STATUS/214, field: state}
+      - {component: sensor, id: ac-load-215, name: Rear AC, device: AC Loads, topic: AC_LOAD_STATUS/215, field: state}
+      - {component: sensor, id: ac-load-216, name: Rear HP, device: AC Loads, topic: AC_LOAD_STATUS/216, field: state}
+      - {component: sensor, id: tank-0, name: Fresh Tank, topic: TANK/0, kind: percent}
+      - {component: sensor, id: tank-1, name: Black Tank, topic: TANK/1, kind: percent}
+      - {component: sensor, id: tank-2, name: Grey Tank, topic: TANK/2, kind: percent}
+      - {component: sensor, id: tank-3, name: LPG Tank, topic: TANK/3, kind: percent}
+
+discovery:
+  node: rvc2ha
+  main_device: {identifiers: rvc2ha, name: 2018 Tiffin Allegro Open Road 31MA, manufacturer: Tiffin, model: Allegro Open Road}

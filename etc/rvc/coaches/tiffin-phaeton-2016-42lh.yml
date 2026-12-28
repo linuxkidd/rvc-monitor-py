@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Coach definition for rvc2ha.py: 2016 Tiffin Phaeton 42LH
+#
+# Made by tools/make_coaches.py from the floor plan list of CoachProxy, with every option.
+#
+# NOT TESTED ON THIS COACH. It is a starting point: remove what your coach does not
+# have, and correct what is wrong. The settings are explained in
+# tiffin-allegro-bus-2018.yml. Start without --commands, and only allow commands once
+# the states are right. Then try each motor while you can see it.
+#
+# travel is the time that a motor is switched on. Once you have measured the real time,
+# also add 'estimate: true' and 'position: true' to see how far it is open.
+
+version: 1
+name: 2016 Tiffin Phaeton 42LH
+base: CP
+refresh: 30
+timeout: 60
+
+status:
+  - dgn: TANK_STATUS
+    topic: TANK/{instance}
+    value: {field: relative level, divide_by: resolution, scale: 100, round: 0}
+
+  - dgn: DC_SOURCE_STATUS_1
+    topic: BATTERY_VOLTS/{target}
+    instances: {1: House, 2: Chassis}
+    value: dc voltage
+    deadband: 0.05
+
+  - dgn: GENERATOR_STATUS_1
+    topic: GENERATOR
+    fields:
+      status: status definition
+      runtime: {field: engine run time, scale: 0.016666666666666666, floor: 0.1, round: 1}
+
+  - dgn: CHASSIS_MOBILITY_STATUS
+    topic: IGNITION
+    data_prefix: ["F1", "00"]
+    value: {field: ignition switch status, map: {"00": "off"}, default: "on"}
+
+loads:
+  dgn: DC_DIMMER_STATUS_3
+  topic: DC_DIMMER_STATUS_3/{instance}
+
+lights:
+  1: {name: Main Ceiling, device: Main, dimmable: true}
+  2: {name: Main Entry, device: Main, dimmable: true}
+  3: {name: Passenger Side Ceiling, device: Passenger Side, dimmable: true}
+  4: {name: Driver Side Ceiling, device: Driver Side, dimmable: true}
+  6: {name: Passenger Side Slide, device: Passenger Side, dimmable: true}
+  7: {name: Main Sconce, device: Main, dimmable: true}
+  8: {name: Driver Side Slide, device: Driver Side, dimmable: true}
+  9: {name: Driver Side Courtesy, device: Driver Side, dimmable: true}
+  12: {name: Bedroom Ceiling, device: Bedroom, dimmable: true}
+  13: {name: Rear Bath Ceiling, device: Rear Bath}
+  14: {name: Driver Side Task, device: Driver Side}
+  15: {name: Mid Bath Ceiling, device: Mid Bath}
+  16: {name: Mid Bath Vanity, device: Mid Bath}
+  17: {name: Rear Bath Vanity, device: Rear Bath}
+  19: {name: Main Accent, device: Main}
+  21: {name: Exterior Road, device: Exterior}
+  22: {name: Exterior Porch, device: Exterior}
+  28: {name: Closet Ceiling, device: Closet}
+  95: {name: Exterior Door, device: Exterior}
+  96: {name: Exterior Cargo, device: Exterior}
+
+switches:
+  93: {name: Water Pump, icon: "mdi:water-pump"}
+  23: {name: Electric Water Heat, device: Water Heater, icon: "mdi:heating-coil"}
+  24: {name: Fuel Water Heat, device: Water Heater, icon: "mdi:fire"}
+
+fans:
+  25: {name: Vent Fan, device: Galley}
+  29: {name: Vent Fan, device: Mid Bath}
+  32: {name: Vent Fan, device: Rear Bath}
+
+covers:
+  - {name: Vent Lid, device: Galley, topic: VENT/1, open: 26, close: 27, travel: 20, class: damper}
+  - {name: Vent Lid, device: Mid Bath, topic: VENT/2, open: 30, close: 31, travel: 20, class: damper}
+  - {name: Vent Lid, device: Rear Bath, topic: VENT/3, open: 33, close: 34, travel: 20, class: damper}
+  - {name: Entry Door Awning, device: Exterior, topic: AWNING/98, open: 98, close: 97, travel: 20, class: awning}
+  - {name: TV Lift, device: Main, topic: LIFT/43, open: 43, close: 44, travel: 30}    # option
+  - {name: Bed Lift, device: Bedroom, topic: LIFT/41, open: 41, close: 42, travel: 30}    # option
+
+speed_fans:
+  - {name: Ceiling Fan, device: Bedroom, topic: CEILINGFAN, speeds: {35: 1, 36: 2}}    # option
+
+panels:
+  topic: PANEL/{group}
+  all: 126
+  groups:
+    126: {name: All Panels}
+    129: {name: Entry Panel}
+    131: {name: Passenger Slide Panel}
+    132: {name: Galley Panel}
+    136: {name: Mid Bath Panel}
+    138: {name: Hall Panel}
+    139: {name: Bedroom Panel}
+    140: {name: Rear Bath Panel}
+
+climate:
+  - {name: Floor, device: Front Zone, topic: CLIMATE/0, thermostat: 0, ambient: 0,
+     deadband: 0.3, command: "FLOOR/{what}/0", range: [72, 104]}
+  - {name: Floor, device: Rear Zone, topic: CLIMATE/1, thermostat: 1, ambient: 1,
+     deadband: 0.3, command: "FLOOR/{what}/1", range: [72, 104]}
+
+diagnostics:
+  modules: {}
+
+entities:
+  - list:
+      - {component: sensor, id: housebattery, name: House Battery, icon: "mdi:battery", topic: BATTERY_VOLTS/House, kind: voltage}
+      - {component: sensor, id: chassisbattery, name: Chassis Battery, icon: "mdi:battery", topic: BATTERY_VOLTS/Chassis, kind: voltage}
+      - {component: binary_sensor, id: ignition, name: Ignition, device: Chassis, topic: IGNITION,
+         extra: {payload_on: "on", payload_off: "off"}}
+      - {component: binary_sensor, id: generator, name: Status, device: GenSet, topic: GENERATOR,
+         field: status, extra: {payload_on: running, payload_off: stopped, device_class: running}}
+      - {component: sensor, id: generator_runtime, name: Runtime, device: GenSet, topic: GENERATOR,
+         field: runtime, kind: duration}
+      - {component: sensor, id: tank-0, name: Fresh Tank, topic: TANK/0, kind: percent}
+      - {component: sensor, id: tank-1, name: Black Tank, topic: TANK/1, kind: percent}
+      - {component: sensor, id: tank-2, name: Grey Tank, topic: TANK/2, kind: percent}
+      - {component: sensor, id: tank-3, name: LPG Tank, topic: TANK/3, kind: percent}
+
+discovery:
+  node: rvc2ha
+  main_device: {identifiers: rvc2ha, name: 2016 Tiffin Phaeton 42LH, manufacturer: Tiffin, model: Phaeton}
