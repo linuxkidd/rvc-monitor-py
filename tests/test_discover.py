@@ -12,7 +12,7 @@ rvcdiscover = importlib.util.module_from_spec(module_spec)
 module_spec.loader.exec_module(rvcdiscover)
 rvc2ha = rvcdiscover.rvc2ha
 
-TIFFIN = ROOT / "etc" / "rvc" / "coaches" / "tiffin-allegro-bus-2018.yml"
+TIFFIN = ROOT / "etc" / "rvc" / "coaches" / "tiffin-allegro-bus-2018-45opp.yml"
 DC, AC, SHADE = rvcdiscover.DC, rvcdiscover.AC, rvcdiscover.SHADE
 
 

@@ -19,9 +19,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 COACHES = HERE.parent / "etc" / "rvc" / "coaches"
-TIFFIN = COACHES / "tiffin-allegro-bus-2018.yml"
+TIFFIN = COACHES / "tiffin-allegro-bus-2018-45opp.yml"
 MARK = "# Made by tools/make_coaches.py"
-SKIPPED = {("2018", "Allegro_Bus", "45_OPP")}      # tiffin-allegro-bus-2018.yml was made on that coach
+SKIPPED = {("2018", "Allegro_Bus", "45_OPP")}      # tiffin-allegro-bus-2018-45opp.yml was made on that coach
 
 PLACES = {"DS": "Driver Side", "PS": "Passenger Side", "M": "Main", "MB": "Mid Bath", "FB": "Front Bath",
           "BR": "Bedroom", "RB": "Rear Bath", "C": "Closet", "E": "Exterior", "LR": "Living Room", "G": "Galley",
@@ -391,7 +391,7 @@ locks:
 #
 # NOT TESTED ON THIS COACH. It is a starting point: remove what your coach does not
 # have, and correct what is wrong. The settings are explained in
-# tiffin-allegro-bus-2018.yml. Start without --commands, and only allow commands once
+# tiffin-allegro-bus-2018-45opp.yml. Start without --commands, and only allow commands once
 # the states are right. Then try each motor while you can see it.
 #
 # travel is the time that a motor is switched on. Once you have measured the real time,

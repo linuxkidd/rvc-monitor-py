@@ -83,7 +83,7 @@ the retained topics after a restart.
 
 Loads and instances differ between coaches, so they are in a definition file. Copy the one for your floor plan,
 or else the closest one, from `etc/rvc/coaches/` to `/etc/rvc/coach.yml`, and change what is different. The
-settings are explained in `tiffin-allegro-bus-2018.yml`.
+settings are explained in `tiffin-allegro-bus-2018-45opp.yml`.
 
 | Coach | Years |
 |---|---|
@@ -97,7 +97,7 @@ settings are explained in `tiffin-allegro-bus-2018.yml`.
 | VanLeigh Beacon | 2018 to 2020 |
 | VanLeigh Vilano | 2017 to 2020 |
 
-**Only `tiffin-allegro-bus-2018.yml`, a 45OPP, was made and tested on a real coach.** The others were made by
+**Only `tiffin-allegro-bus-2018-45opp.yml`, a 45OPP, was made and tested on a real coach.** The others were made by
 `tools/make_coaches.py` from the floor plan list of CoachProxy, with every option that the model could have, and
 are named after the model, year and floor plan. Some have devices that your coach does not have, and optional or
 later changes can be missing or wrong. So:

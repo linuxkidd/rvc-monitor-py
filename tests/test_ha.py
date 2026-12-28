@@ -12,7 +12,7 @@ rvc2ha = importlib.util.module_from_spec(module_spec)
 module_spec.loader.exec_module(rvc2ha)
 
 COACHES = sorted((ROOT / "etc" / "rvc" / "coaches").glob("*.yml"))
-TIFFIN = ROOT / "etc" / "rvc" / "coaches" / "tiffin-allegro-bus-2018.yml"
+TIFFIN = ROOT / "etc" / "rvc" / "coaches" / "tiffin-allegro-bus-2018-45opp.yml"
 
 
 class Coach:

@@ -50,7 +50,7 @@ def test_the_real_coach_would_have_been_made_right():
     """The list and the tables here against the only coach where each number is known."""
     from ruamel.yaml import YAML
     text = make_coaches.Coach(FEATURES, "2018", "Allegro_Bus", "45_OPP").text()
-    made, real = loads(YAML(typ="safe").load(text)), loads(load("tiffin-allegro-bus-2018.yml"))
+    made, real = loads(YAML(typ="safe").load(text)), loads(load("tiffin-allegro-bus-2018-45opp.yml"))
     assert made - real == set()
     assert real - made == {("lights", 5), ("lights", 18), ("lights", 74)}
 
