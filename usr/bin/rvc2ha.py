@@ -427,6 +427,7 @@ class Cover:
         self.shown = None           # what was published last
         self.restored = None        # the state before a restart, and when it was read
         self.restored_out = None
+        self.partly = None          # the direction, when it is meant to stop on the way
 
     def restore(self, state, now):
         self.restored = (state, now)
@@ -472,7 +473,10 @@ class Cover:
         # The status messages are not exactly on time
         margin = max(1 / self.travel[self.state], 0.05) if self.travel else 1
         self.out = self.where(now)
-        if opening and self.out >= 1 - margin:
+        partly, self.partly = self.partly == self.state, None
+        if partly:
+            pass            # 10 % is not closed, however short the last bit takes
+        elif opening and self.out >= 1 - margin:
             self.out = 1
         elif not opening and self.out <= margin:
             self.out = 0
@@ -944,6 +948,12 @@ class Engine:
         self.publish(topic, cover.state, now, event=True, again=again)
         self.publish(topic + self.POSITION, position, now, event=True, again=again)
 
+    def show_cover(self, topic, now):
+        """Publish it again, because Home Assistant shows what it asked for."""
+        cover = self.find_cover(topic)
+        cover.shown = None
+        self.publish_cover(topic, cover, now)
+
     def follow(self, topic, cover, now):
         if cover.shows_position and (cover.since is not None or (
                 cover.restored and now - cover.restored[1] >= cover.RESTORE_TIME)):
@@ -1255,6 +1265,9 @@ class Commander:
         self.send = send
         self.base = config.get("command_base", "CPCOMMAND") + "/"
         self.waiting = []       # (time, type, key, dgn, data)
+        self.find_cover = lambda topic: None            # these two come from the Engine
+        self.show_cover = lambda topic, now: None
+        self.moves = {}         # topic of a cover: (time, direction or None, what to do then)
         # For auto_off, by load
         self.steady = {}        # level, apart from what the coach does by itself
         self.timed = {}         # when the coach switched it on for a limited time
@@ -1281,7 +1294,7 @@ class Commander:
             return self.generator.command(payload, now)
         action = {"DC_DIMMER_COMMAND_2": self.load, "DC_DIMMER_PAIR": self.pair, "LIFT": self.lift,
                   "LOCK": self.lock, "WINDOW_SHADE": self.shade, "PANEL": self.panel,
-                  "CLIMATE": self.climate, "FLOOR": self.floor}.get(name)
+                  "CLIMATE": self.climate, "FLOOR": self.floor, "POSITION": self.position}.get(name)
         return bool(action and action(rest, payload, now))
 
     def poll(self, now):
@@ -1289,6 +1302,10 @@ class Commander:
         self.waiting = [item for item in self.waiting if item[0] > now]
         for _, kind, _, dgn, data in due:
             self.send(kind, dgn, data)
+        for topic, (when, _, action) in list(self.moves.items()):
+            if when <= now:
+                del self.moves[topic]
+                action(now)
         for item in self.config.get("auto_off", []):
             if self.settle.get(item["load"], math.inf) <= now:
                 self.put_right(item, now)
@@ -1297,7 +1314,8 @@ class Commander:
 
     def due(self):
         """When the next message must be sent."""
-        return min([item[0] for item in self.waiting] + list(self.settle.values()), default=math.inf)
+        return min([item[0] for item in self.waiting] + [move[0] for move in self.moves.values()]
+                   + list(self.settle.values()), default=math.inf)
 
     # auto_off. When a door opens, the coach switches on a light for a limited
     # time, and a panel at full brightness. It repeats this for half a second,
@@ -1379,6 +1397,10 @@ class Commander:
                 self.steady.setdefault(item["load"], round(level))
 
     def close(self):
+        for topic, (_, direction, _) in self.moves.items():
+            if direction:                   # nobody would stop it at the right place
+                self.halt(topic, direction)
+        self.moves.clear()
         if self.generator is not None:
             self.generator.close()
 
@@ -1438,10 +1460,93 @@ class Commander:
         return True
 
     def cover(self, item, action):
+        self.moves.pop(item["topic"], None)
         if action == "stop":
             return self.run("covers", None, [item["open"], item["close"]], None, None)
         on, off = (item["open"], item["close"]) if action == "open" else (item["close"], item["open"])
         return self.run("covers", on, [off], self.ON_DURATION, min(math.ceil(run_time(item)), 240))
+
+    # Moving a cover to a position. The time limit of a command is in whole seconds, too coarse for
+    # a shade that takes 7. So it is stopped with a second command, and the limit is only there for
+    # when this program, a broker or the network fails.
+
+    SAFETY = 2          # seconds that the time limit is longer
+    SHORTEST = 0.3      # seconds. A motor hardly moves in less
+
+    def movable(self, topic):
+        """(settings, load or shade number by direction) of a cover with a known position, or None."""
+        for item in self.config.get("covers", []):
+            if item["topic"] == topic:
+                return (item, None) if item.get("position") else None
+        shades = self.config.get("shades", {})
+        for shade in shades.get("instances") or []:
+            if topic == shades["topic"].format(instance=shade):
+                settings = shade_settings(shades, shade)
+                return (settings, shade) if settings.get("position") else None
+        return None
+
+    def position(self, rest, payload, now):
+        found, wanted, cover = self.movable(rest), number(payload), self.find_cover(rest)
+        if found is None or cover is None or wanted is None or not 0 <= wanted <= 100:
+            return False
+        self.moves.pop(rest, None)
+        if wanted in (0, 100):              # all the way, and a little longer: that sets the position right
+            self.whole_way(rest, "opening" if wanted else "closing")
+        elif cover.position(now) is None:
+            # Not known yet. Closed is a place to start from
+            self.whole_way(rest, "closing")
+            self.moves[rest] = (now + math.ceil(run_time(found[0])) + 2, None, lambda later: self.go_on(rest, wanted, later))
+        else:
+            self.part_way(rest, wanted, now)
+        return True
+
+    def go_on(self, topic, wanted, now):
+        """The second half, unless someone else moved it in the meantime."""
+        cover = self.find_cover(topic)
+        if cover.position(now) == 0 and cover.since is None:
+            self.part_way(topic, wanted, now)
+        else:
+            self.show_cover(topic, now)
+
+    def part_way(self, topic, wanted, now):
+        cover = self.find_cover(topic)
+        cover.partly = None
+        way = wanted / 100 - cover.where(now)
+        direction = "opening" if way > 0 else "closing"
+        seconds = abs(way) * cover.travel[direction]
+        if seconds < self.SHORTEST:
+            if cover.since is not None:
+                self.halt(topic, cover.state)
+            self.show_cover(topic, now)     # Home Assistant already shows the wanted position
+            return
+        self.start(topic, direction, math.ceil(seconds) + self.SAFETY)
+        cover.partly = direction
+        self.moves[topic] = (now + seconds, direction, lambda later: self.arrived(topic, direction))
+
+    def arrived(self, topic, direction):
+        cover = self.find_cover(topic)
+        if cover.since is None or cover.state == direction:     # else someone sent it back
+            self.halt(topic, direction)
+
+    def whole_way(self, topic, direction):
+        self.find_cover(topic).partly = None
+        self.start(topic, direction, math.ceil(run_time(self.movable(topic)[0])))
+
+    def start(self, topic, direction, seconds):
+        item, shade = self.movable(topic)
+        seconds = min(seconds, 240)
+        if shade is not None:
+            self.shade_motor(shade, 133 if direction == "opening" else 69, seconds)
+            return
+        on, off = (item["open"], item["close"]) if direction == "opening" else (item["close"], item["open"])
+        self.run("covers", on, [off], self.ON_DURATION, seconds)
+
+    def halt(self, topic, direction):
+        item, shade = self.movable(topic)
+        if shade is not None:
+            self.shade_motor(shade, 4, 0)
+        else:
+            self.run("covers", None, [item["open" if direction == "opening" else "close"]], None, None)
 
     def pair(self, rest, payload, now):
         """The two loads of a cover, as text for the script that Node-RED used."""
@@ -1493,14 +1598,18 @@ class Commander:
         words = payload.split(" ")
         if shade is None or len(words) != 2 or words[0] != rest or words[1] not in ("133", "69", "4"):
             return False
+        self.moves.pop(shades["topic"].format(instance=shade), None)
         moving = words[1] != "4"
-        settings, command = shade_settings(shades, shade), int(words[1])
-        duration = min(math.ceil(run_time(settings)), 240) if moving else 0
-        if moving and settings.get("reverse"):
-            command = {133: 69, 69: 133}[command]
-        self.send("shades", "1FEDF", bytes([
-            shade, 0xFF, 200 if moving else 0, command, duration, 0, 0xFF, 0xFF]))
+        self.shade_motor(shade, int(words[1]),
+                         min(math.ceil(run_time(shade_settings(shades, shade))), 240) if moving else 0)
         return True
+
+    def shade_motor(self, shade, command, duration):
+        """133 goes up, 69 down, and 4 stops."""
+        if shade_settings(self.config["shades"], shade).get("reverse"):
+            command = {133: 69, 69: 133}.get(command, command)
+        self.send("shades", "1FEDF", bytes([
+            shade, 0xFF, 0 if command == 4 else 200, command, duration, 0, 0xFF, 0xFF]))
 
     def panel(self, rest, payload, now):
         group, level = self.index(rest, self.config.get("panels", {}).get("groups", [])), self.level(payload)
@@ -1790,6 +1899,7 @@ class Discovery:
         entity = {"state_topic": self.state(topic)}
         if item.get("position"):
             entity["position_topic"] = self.state(topic + Engine.POSITION)
+            entity["set_position_topic"] = self.command("POSITION/" + topic)
         # Home Assistant disables the button for the end where it takes a cover to
         # be, also when that is only an estimate, or "stopped" after "closing"
         if item.get("optimistic", not item.get("estimate")):
@@ -2098,6 +2208,7 @@ def main(argv=None):
     engine = Engine(config, publisher)
     if commander is not None:
         engine.step = commander.step
+        commander.find_cover, commander.show_cover = engine.find_cover, engine.show_cover
         for floor in engine.targets.values():
             floor.controlled = "floors" in args.commands
         if config.get("auto_off"):

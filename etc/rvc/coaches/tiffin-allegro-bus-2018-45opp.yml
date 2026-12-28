@@ -309,7 +309,9 @@ speed_fans:
 # The coach does not tell where these are, so one that does not move is "stopped".
 # estimate: true shows it as open or closed instead, judged by how long it ran.
 # One that was stopped before the end of its travel is then open, not closed.
-# position: true also shows how far it is open, in percent, from the same estimate.
+# position: true also shows how far it is open, in percent, from the same estimate,
+# and Home Assistant can move it to any position. Small errors add up with each
+# move to a position. Opening or closing it completely sets it right.
 # optimistic: true makes Home Assistant always offer both directions, also when
 # the estimate is wrong. That is the default without estimate.
 covers:

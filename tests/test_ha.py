@@ -468,6 +468,8 @@ def test_position_in_discovery():
     assert entities["lifts-0"]["position_topic"] == "CP/LIFT/0/POSITION"
     assert entities["shade-3"]["position_topic"] == "CP/WINDOW_SHADE/3/POSITION"
     assert "position_topic" not in entities["vents-1"]
+    assert entities["shade-3"]["set_position_topic"] == "CPCOMMAND/POSITION/WINDOW_SHADE/3"
+    assert "set_position_topic" not in entities["vents-1"]
 
 
 def test_unknown_shade_is_not_restored(coach):
@@ -649,7 +651,7 @@ def test_every_state_topic_is_published(coach):
     patterns += ["CP/WINDOW_SHADE/({})(/POSITION)?".format("|".join(map(str, config["shades"]["instances"]))),
                  "CP/PANEL/({})".format("|".join(map(str, config["panels"]["groups"]))),
                  "CP/BUTTON/({})".format("|".join(map(str, config["buttons"]))),
-                 "CP/" + config["transfer_switch"]["topic"]]
+                 "CP/" + config["transfer_switch"]["topic"], "CPCOMMAND/POSITION/(LIFT|WINDOW_SHADE|AWNING)/[0-9]+"]
     patterns += ["CP/DIAGNOSTICS/(FAULTS|MISSING|OVERCURRENT|PROBLEMS)", "CP/MODULE/[0-9A-F]{2}"]
     plain = [n for n in range(256) if coach.engine.plain_load(n)]
     patterns.append("CP/DC_DIMMER_STATUS_3/({})".format("|".join(map(str, plain))))
@@ -794,6 +796,181 @@ def test_switch_with_ac_load(bus):
     # An AC load has no toggle command, so the two would get out of step
     assert not bus.do("DC_DIMMER_COMMAND_2/129", "TOGGLE") and not bus.do("DC_DIMMER_COMMAND_2/129", "255")
     assert bus.raw == []
+
+
+class Motors:
+    """The motors of the coach, with where they really are, and the time they need to react."""
+
+    LAG = 0.2
+
+    def __init__(self, coach):
+        self.coach, self.sent, self.later, self.on, self.at = coach, [], [], {}, {}
+        self.commander = rvc2ha.Commander(coach.config, self.receive)
+        self.commander.find_cover, self.commander.show_cover = coach.engine.find_cover, coach.engine.show_cover
+        self.loads, self.travel = {}, {}
+        for item, cover in coach.engine.covers:
+            if item.get("position"):
+                self.loads.update({item["open"]: (item["topic"], 1), item["close"]: (item["topic"], -1)})
+                self.travel[item["topic"]] = cover.travel
+        for n in coach.config["shades"]["instances"]:
+            topic = "WINDOW_SHADE/{}".format(n)
+            self.travel[topic] = coach.engine.find_cover(topic).travel
+        self.at = dict.fromkeys(self.travel, 0.0)
+
+    def receive(self, kind, dgn, data):
+        self.sent.append((round(self.coach.now, 2), dgn, data.hex().upper()))
+        self.later.append((self.coach.now + self.LAG, dgn, data))
+
+    def do(self, topic, payload):
+        return self.commander.handle("CPCOMMAND/" + topic, str(payload), self.coach.now)
+
+    def switch(self, topic, way, until):
+        self.on[topic] = (way, until)
+
+    def act(self, dgn, data):
+        now, number, command, duration = self.coach.now, data[0], data[3], data[4]
+        if dgn == "1FEDF":
+            topic = "WINDOW_SHADE/{}".format(number)
+            if command == 4:
+                self.on.pop(topic, None)
+            else:
+                self.on[topic] = ({133: 1, 69: -1}[command], now + duration)
+            self.coach.can(dgn, data.hex())
+            return
+        topic, way = self.loads[number]
+        if command == 1:
+            assert topic not in self.on or self.on[topic][0] == way, "both loads on"
+            self.on[topic] = (way, now + duration)
+            self.coach.load(number, 100)
+        elif command == 3:
+            if topic in self.on and self.on[topic][0] == way:
+                del self.on[topic]
+            self.coach.load(number, 0)
+
+    def wait(self, seconds, poll=True):
+        for _ in range(round(seconds * 20)):
+            self.coach.now += 0.05
+            now = self.coach.now
+            due, self.later = [x for x in self.later if x[0] <= now], [x for x in self.later if x[0] > now]
+            for _, dgn, data in due:
+                self.act(dgn, data)
+            for topic, (way, until) in list(self.on.items()):
+                step = 0.05 / self.travel[topic]["opening" if way > 0 else "closing"]
+                self.at[topic] = min(max(self.at[topic] + way * step, 0), 1)
+                if now >= until:
+                    del self.on[topic]
+                    for load, (name, direction) in self.loads.items():
+                        if (name, direction) == (topic, way):
+                            self.coach.load(load, 0)
+            self.coach.engine.poll(now)
+            if poll:
+                self.commander.poll(now)
+
+    def home(self, topic):
+        assert self.do("POSITION/" + topic, 0)
+        self.wait(35)
+        self.sent.clear()
+        self.coach.take()
+
+
+MOVABLE = ["LIFT/0", "LIFT/1", "WINDOW_SHADE/1", "WINDOW_SHADE/2", "AWNING/121"] + [
+    "WINDOW_SHADE/{}".format(n) for n in (3, 4, 5, 6, 17, 18, 19, 20, 21, 22, 23)]
+
+
+@pytest.fixture
+def motors(coach):
+    return Motors(coach)
+
+
+@pytest.mark.parametrize("topic", MOVABLE)
+def test_moves_to_a_position(motors, topic):
+    motors.home(topic)
+    for wanted in (10, 50, 95, 90, 30, 5, 0, 100):
+        assert motors.do("POSITION/" + topic, wanted)
+        motors.wait(35)
+        assert topic not in motors.on
+        assert abs(100 * motors.at[topic] - wanted) <= 2, wanted
+        sent = motors.coach.take()
+        assert abs([int(p) for t, p in sent if t == "CP/" + topic + "/POSITION"][-1] - wanted) <= 2
+        assert [p for t, p in sent if t == "CP/" + topic][-1] == ("open" if wanted else "closed")
+
+
+@pytest.mark.parametrize("topic", ["LIFT/0", "WINDOW_SHADE/5"])
+def test_the_motor_stops_by_itself_when_this_program_does_not(motors, topic):
+    motors.home(topic)
+    motors.do("POSITION/" + topic, 50)
+    motors.wait(35, poll=False)
+    seconds = motors.travel[topic]["opening"]
+    assert topic not in motors.on and motors.at[topic] <= 0.5 + 3.1 / seconds
+
+
+def test_shutdown_stops_a_movement_to_a_position(motors):
+    motors.home("LIFT/0")
+    motors.do("POSITION/LIFT/0", 50)
+    motors.wait(5)
+    motors.commander.close()
+    motors.wait(1)
+    assert "LIFT/0" not in motors.on
+    motors.do("LIFT/0", "u")
+    motors.wait(5)
+    motors.commander.close()            # all the way is safe without this program
+    motors.wait(1)
+    assert "LIFT/0" in motors.on
+
+
+def test_new_position_while_moving(motors):
+    motors.home("LIFT/0")
+    for wanted, seconds in ((90, 14), (60, 2), (20, 30)):
+        motors.do("POSITION/LIFT/0", wanted)
+        motors.wait(seconds)
+    assert abs(motors.at["LIFT/0"] - 0.2) <= 0.02
+
+
+@pytest.mark.parametrize("topic, command, payload, end", [
+    ("LIFT/0", "LIFT/0", "u", 1), ("LIFT/0", "LIFT/0", "d", 0), ("LIFT/0", "LIFT/0", "s", None),
+    ("WINDOW_SHADE/4", "WINDOW_SHADE/4", "4 133", 1), ("WINDOW_SHADE/4", "WINDOW_SHADE/4", "4 4", None)])
+def test_a_button_replaces_the_position(motors, topic, command, payload, end):
+    motors.home(topic)
+    motors.do("POSITION/" + topic, 80)
+    motors.wait(3)
+    before = motors.at[topic]
+    assert motors.do(command, payload)
+    motors.wait(35)
+    assert abs(motors.at[topic] - (before if end is None else end)) <= 0.03
+
+
+def test_wall_switch_sends_it_back_during_a_movement(motors):
+    """The stop at the position must not stop what someone else wants."""
+    motors.home("LIFT/0")
+    motors.do("POSITION/LIFT/0", 50)
+    motors.wait(5)
+    motors.act("1FEDB", bytes([43, 255, 0, 3, 0, 0, 255, 255]))
+    motors.act("1FEDB", bytes([44, 255, 200, 1, 30, 0, 255, 255]))
+    motors.wait(35)
+    assert motors.at["LIFT/0"] == 0
+
+
+def test_unknown_position_starts_from_closed(motors):
+    motors.at["WINDOW_SHADE/4"] = 0.7
+    motors.do("POSITION/WINDOW_SHADE/4", 40)
+    motors.wait(45)
+    assert abs(motors.at["WINDOW_SHADE/4"] - 0.4) <= 0.02
+
+
+def test_too_small_a_step_shows_the_real_position(motors):
+    motors.home("LIFT/0")
+    motors.do("POSITION/LIFT/0", 50)
+    motors.wait(20)
+    motors.coach.take(), motors.sent.clear()
+    assert motors.do("POSITION/LIFT/0", 51 if motors.coach.engine.find_cover("LIFT/0").where(0) >= 0.5 else 50)
+    assert not motors.sent and len(positions(motors.coach, "LIFT/0")) == 1
+
+
+@pytest.mark.parametrize("topic, payload", [
+    ("VENT/1", 50), ("LIFT/9", 50), ("WINDOW_SHADE/99", 50), ("DC_DIMMER_STATUS_3/1", 50), ("", 50),
+    ("LIFT/0", -1), ("LIFT/0", 101), ("LIFT/0", "nan"), ("LIFT/0", "half"), ("LIFT/0", "")])
+def test_wrong_positions_are_refused(motors, topic, payload):
+    assert not motors.do("POSITION/" + topic, payload) and motors.sent == [] and motors.commander.moves == {}
 
 
 def test_cover_never_has_both_loads_on(bus):
