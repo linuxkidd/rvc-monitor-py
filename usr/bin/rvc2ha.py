@@ -89,7 +89,7 @@ SINGLE = {
 }
 # Sections with an entity for each number
 NUMBERED = {"lights": {"dimmable"}, "switches": {"ac_load"}, "fans": set(),
-            "locks": {"instances", "lock_load", "unlock_load"}}
+            "locks": {"instances", "lock_load", "unlock_load"}, "buttons": set()}
 SETTINGS = {"version", "name", "base", "command_base", "refresh", "timeout"}
 VALUE_KEYS = {"field", "map", "default", "na", "scale", "divide_by", "round", "floor",
               "wrap_below", "wrap_add"}
@@ -309,8 +309,9 @@ class Publisher:
     These are repeated for as long as anything is heard from the RV-C side.
     """
 
-    def __init__(self, send, refresh=30, timeout=60):
+    def __init__(self, send, refresh=30, timeout=60, send_once=None):
         self.send = send
+        self.send_once = send_once or send      # for what happens at a moment: must not be retained
         self.refresh = refresh
         self.timeout = timeout
         self.topics = {}
@@ -747,6 +748,8 @@ class Engine:
             self.on("WINDOW_SHADE_CONTROL_COMMAND", self.shade_command)
         if "panels" in config:
             self.on("GENERIC_INDICATOR_COMMAND", self.panel)
+        if "buttons" in config:
+            self.on("DIGITAL_INPUT_EVENT", self.button)
         if "transfer_switch" in config:
             self.on(config["transfer_switch"]["dgn"], self.transfer_switch)
         self.diagnostics = Diagnostics(config, self.on, self.publish) if "diagnostics" in config else None
@@ -990,6 +993,15 @@ class Engine:
         if shade.until is None:
             shade.stop(now)
             self.publish_shade(instance, shade, now)
+
+    # Buttons
+
+    def button(self, message, now):
+        """A press is no state: it is sent once, and never again."""
+        if message.get("instance") in self.config["buttons"]:
+            self.publisher.send_once("{}/BUTTON/{}".format(self.base, message["instance"]), self.PRESS)
+
+    PRESS = '{"event_type":"press"}'
 
     # Switch panels
 
@@ -1601,6 +1613,8 @@ class Discovery:
             self.add("lock", item, "lock-{}".format(lock), {
                 "state_topic": self.state("LOCK/{}".format(lock)),
                 "command_topic": self.command("LOCK/{}".format(lock)), "optimistic": "true"})
+        for button, item in self.config.get("buttons", {}).items():
+            self.button(button, item)
         for item in self.config.get("covers", []):
             if "name" in item:
                 self.cover(item)
@@ -1683,7 +1697,7 @@ class Discovery:
         topic = "{}/{component}/{node}/{id}/config".format(self.settings.get("prefix", "homeassistant"), **words)
         if topic in self.found:
             raise ConfigError("discovery: {} is used twice".format(topic))
-        if any(entity["unique_id"] == other["unique_id"] for other in self.found.values()):
+        if any(entity["unique_id"] == other.get("unique_id") for other in self.found.values()):
             raise ConfigError("discovery: unique_id {} is used twice".format(entity["unique_id"]))
         self.found[topic] = entity
 
@@ -1705,6 +1719,17 @@ class Discovery:
         else:
             entity.update(payload_on=100, payload_off=0)
         self.add("light", item, default_id, entity)
+
+    def button(self, button, item):
+        """An event entity that shows the last press, and a trigger to choose in an automation of the device."""
+        topic = self.state("BUTTON/{}".format(button))
+        self.add("event", dict({"icon": "mdi:gesture-tap-button"}, **item), "button-{}".format(button), {
+            "state_topic": topic, "event_types": ["press"], "device_class": "button"})
+        self.found["{}/device_automation/{}/button-{}/config".format(
+            self.settings.get("prefix", "homeassistant"), self.settings["node"], button)] = {
+                "automation_type": "trigger", "type": "button_short_press", "subtype": item["name"], "topic": topic,
+                "payload": "press", "value_template": "{{ value_json.event_type }}",
+                "device": self.device(item.get("device"))}
 
     def cover_state(self, topic, item):
         entity = {"state_topic": self.state(topic)}
@@ -1984,14 +2009,15 @@ def main(argv=None):
     def prefixed(topic):
         return "{}/{}".format(args.shadow, topic) if args.shadow else topic
 
-    def send(topic, payload):
+    def send(topic, payload, retain=True):
         topic = prefixed(topic)
         if target is None:
             print(topic, payload, flush=True)
         else:
-            target.publish(topic, payload, retain=not args.shadow)
+            target.publish(topic, payload, retain=retain and not args.shadow)
 
-    publisher = Publisher(send, config.get("refresh", 30), config.get("timeout", 60))
+    publisher = Publisher(send, config.get("refresh", 30), config.get("timeout", 60),
+                          send_once=lambda topic, payload: send(topic, payload, retain=False))
     source = create_client(args.rvc_username, os.environ.get("RVC2HA_RVC_PASSWORD"), args.rvc_cafile)
 
     def command(kind, dgn, data):

@@ -407,6 +407,13 @@ climate:
   - {name: AquaHot, device: Rear Zone, topic: CLIMATE/6, thermostat: 6, heat_load: 133,
      temperature: THERMISTOR_TEMP/Rear, command: "CLIMATE/{what}/6", id: rearahclimate}
 
+# Wall switches that only send a message when they are pressed (DIGITAL_INPUT_EVENT).
+# The coach still switches the light by itself. Home Assistant gets an event entity
+# and a device trigger for each, for use in automations
+buttons:
+  2: {name: Bedroom Light Switch, device: Bedroom}     # switches load 12
+  3: {name: Closet Light Switch, device: Closet}       # switches load 28
+
 # The loads that act as the start and stop buttons of the generator. Holding stop
 # while it is stopped primes it. Times are in seconds.
 # 2018+: start 83, stop 84. 2015 to 2017: start 103, stop 104. 2014: 14 and 18

@@ -628,7 +628,8 @@ def entity(coach, name):
 def test_unique_ids_do_not_change(coach):
     """Home Assistant forgets the history of an entity when its id changes."""
     known = json.loads((ROOT / "tests" / "data" / "tiffin-unique-ids.json").read_text())
-    assert {topic: e["unique_id"] for topic, e in discover(coach).items()} == known
+    # A device trigger has no id
+    assert {t: e["unique_id"] for t, e in discover(coach).items() if "/device_automation/" not in t} == known
 
 
 def test_every_state_topic_is_published(coach):
@@ -647,6 +648,7 @@ def test_every_state_topic_is_published(coach):
     patterns += ["CP/" + item["topic"] + "/POSITION" for item in config["covers"] if item.get("position")]
     patterns += ["CP/WINDOW_SHADE/({})(/POSITION)?".format("|".join(map(str, config["shades"]["instances"]))),
                  "CP/PANEL/({})".format("|".join(map(str, config["panels"]["groups"]))),
+                 "CP/BUTTON/({})".format("|".join(map(str, config["buttons"]))),
                  "CP/" + config["transfer_switch"]["topic"]]
     patterns += ["CP/DIAGNOSTICS/(FAULTS|MISSING|OVERCURRENT|PROBLEMS)", "CP/MODULE/[0-9A-F]{2}"]
     plain = [n for n in range(256) if coach.engine.plain_load(n)]
@@ -721,7 +723,7 @@ def test_discovery_and_availability(coach):
     service.on_target(service.target, None, {}, 0)
     service.publish_discovery(coach.now)
     sent = coach.take()
-    assert len(sent) == 226 and all(t.startswith("homeassistant/") for t, _ in sent)
+    assert len(sent) == 230 and all(t.startswith("homeassistant/") for t, _ in sent)
     coach.load(1, 0)
     coach.take()
     service.publish_discovery(coach.now)
@@ -736,7 +738,7 @@ def test_discovery_and_availability(coach):
     assert coach.take() == [(status, "online")]
     service.on_target(service.target, None, {}, 0)      # the broker may have lost everything
     service.publish_discovery(coach.now)
-    assert len(coach.take()) == 227
+    assert len(coach.take()) == 231
 
 
 def test_dead_bus_at_the_start_is_offline(coach):
@@ -845,6 +847,29 @@ def custom(spec, **sections):
     rvc2ha.check_config(config)
     coach = Coach(spec, config)
     return coach, Bus(coach, spec)
+
+
+def test_buttons(spec):
+    """A real press of the bedroom switch, recorded on a 2018 Tiffin Allegro Bus."""
+    config = {"version": 1, "buttons": {2: {"name": "Bedroom Light Switch", "device": "Bedroom"}},
+              "discovery": {"node": "n", "main_device": {"identifiers": "x", "name": "Coach"}}}
+    rvc2ha.check_config(config)
+    states, events = [], []
+    engine = rvc2ha.Engine(config, rvc2ha.Publisher(lambda *a: states.append(a), send_once=lambda *a: events.append(a)))
+    decoder = rvc2mqtt.Decoder(spec)
+    for data in ("FEDB02C8010AFFFF", "FEDB02C8010AFFFF", "FEDB03C8010AFFFF"):      # 3 is not in the file
+        engine.feed("DIGITAL_INPUT_EVENT", decoder.decode("1E20A", bytes.fromhex(data)), 1000)
+    assert events == [("CP/BUTTON/2", '{"event_type":"press"}')] * 2
+    engine.poll(1040)
+    engine.publisher.resend()
+    engine.poll(1041)
+    assert len(events) == 2 and not states                      # never repeated
+    found = rvc2ha.Discovery(config).entities()
+    event = found["homeassistant/event/n/button-2/config"]
+    trigger = found["homeassistant/device_automation/n/button-2/config"]
+    assert (event["name"], event["event_types"]) == ("Bedroom Light Switch", ["press"])
+    assert event["device"] == trigger["device"] and event["device"]["name"] == "Bedroom"
+    assert event["state_topic"] == trigger["topic"] == "CP/BUTTON/2" and trigger["payload"] == "press"
 
 
 def test_reversed_shade(spec):
