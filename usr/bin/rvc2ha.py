@@ -1620,10 +1620,11 @@ class Discovery:
                     "command_topic": self.command("DC_DIMMER_COMMAND_2/{}".format(load)),
                     "payload_on": "100", "payload_off": "0"})
         for lock, item in self.config.get("locks", {}).items():
-            # The coach confirms a single lock at once, but it does not report "all"
-            members[lock] = self.add("lock", item, "lock-{}".format(lock), dict({
+            # The coach reports what it did, but not a lock that was turned by hand. So both buttons
+            # have to stay usable, which Home Assistant only does with optimistic
+            members[lock] = self.add("lock", item, "lock-{}".format(lock), {
                 "state_topic": self.state("LOCK/{}".format(lock)),
-                "command_topic": self.command("LOCK/{}".format(lock))}, **{} if lock else {"optimistic": "true"}))
+                "command_topic": self.command("LOCK/{}".format(lock)), "optimistic": "true"})
         self.group(members, 0)
         for button, item in self.config.get("buttons", {}).items():
             self.button(button, item)
