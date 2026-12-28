@@ -122,6 +122,37 @@ overcurrents, so no alarm does not prove that there is none.
 
 Contributions of definition files for other coaches are welcome.
 
+## Finding the loads of your coach
+
+`rvcdiscover.py` helps to make the coach file. It listens to the messages of `rvc2mqtt.py`, remembers every load,
+input and reading in a small database, and shows them on a web page. **It only listens: it cannot switch anything.**
+
+```
+rvcdiscover.py -r BROKER                           # then open http://localhost:8090/
+rvcdiscover.py -r BROKER -c /etc/rvc/coach.yml     # offer only what is not in this file yet
+rvcdiscover.py --replay LOG                        # use a recording of 'mosquitto_sub -v -t RVC/#'
+```
+
+* **New items** come with a guess, and the reason for it. Two loads that are never on together and run for a few
+  seconds are probably one motor, a load seen at 40% is a dimmable light, and a load that always switches together
+  with an AC load needs both.
+* To find out which load is which, press **Start** under "Which one is it?" and use the coach's own switch two or
+  three times. For a shade or lift, run it from one end to the other and back, twice: the
+  time that the motor is switched on becomes the travel time. Many motors stop earlier by themselves: then
+  measure the travel with a watch, and correct it in the coach file.
+* **Add** gives an item a name, and **Dismiss** hides it. Then **Show the coach file** makes the text for `rvc2ha.py`,
+  checked by the same rules. Nothing is installed: copy it to the coach file yourself.
+
+Let it run for some days: it keeps finding what is used. It cannot know everything. Many loads only report while
+they are on, on/off loads look the same whether they are a light or a pump, and the floor heat, thermostats,
+generator buttons and switch panels still have to be added by hand, as in the files in `etc/rvc/coaches/`.
+Never add slides, steps or levelling jacks with controls. Choose "Status only" for them.
+
+The page is only shown to the same computer, unless you give another address with `--listen 0.0.0.0:8090` and a
+password in `RVCDISCOVER_PASSWORD`. The connection is not encrypted, so use it on your own network only. The page
+needs `aiohttp` (`sudo apt install python3-aiohttp`), and `rvc2ha.py` in the same directory. To keep it running, use
+`etc/systemd/system/rvcdiscover.service`.
+
 ## Upgrading from earlier versions
 
 * **Add `-x commands` to `OPTS`** in `/etc/default/rvc2mqtt` if you send commands.

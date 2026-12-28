@@ -1,0 +1,13 @@
+#
+#  Options file for rvcdiscover.service
+#
+#  -r HOST[:PORT]       Broker that rvc2mqtt.py publishes to, default localhost
+#  -c FILE              Present coach file. What it has is not offered again
+#  -l HOST:PORT         Address of the web page, default 127.0.0.1:8090
+#
+#  Run rvcdiscover.py --help for the rest. To open the page from other computers,
+#  use -l 0.0.0.0:8090 and set a password of at least 8 characters here, as
+#  RVCDISCOVER_PASSWORD="...", and make this file readable by root only.
+#
+
+OPTS=""

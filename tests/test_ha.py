@@ -131,7 +131,7 @@ def test_everything_is_sent_again_after_reconnecting(coach):
     ("1FFF4", "F100000000000000", "CP/IGNITION", "off"),
     ("1FFF4", "F200000000000000", "CP/PARKBRAKE", "off"),
     ("1E210", "1E01FFFFFFFFFFFF", "CP/DIGITAL_INPUT_STATUS/30", {"position": 1, "name": "Entry Door"}),
-    ("1E210", "0701FFFFFFFFFFFF", "CP/DIGITAL_INPUT_STATUS/7", {"position": 1, "name": "Input 7"}),
+    ("1E210", "0701FFFFFFFFFFFF", "CP/DIGITAL_INPUT_STATUS/7", {"position": 1, "name": "Bed Lift Plunger"}),
     ("1FFBF", "D0FFC8700010FFFF", "CP/AC_LOAD_STATUS/208", {"state": "on", "name": "Front AC"}),
     ("1FFBF", "D0FF00700010FFFF", "CP/AC_LOAD_STATUS/208", {"state": "off", "name": "Front AC"}),
     ("1FFBF", "D0FFFD700010FFFF", "CP/AC_LOAD_STATUS/208", {"state": "shed", "name": "Front AC"}),

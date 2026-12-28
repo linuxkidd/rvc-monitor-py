@@ -146,7 +146,7 @@ status:
     topic: DIGITAL_INPUT_STATUS/{instance}
     fields:
       position: position
-      name: {field: instance, map: {1: AquaHot Diesel Enabled, 30: Entry Door}, default: "Input {instance}"}
+      name: {field: instance, map: {1: AquaHot Diesel Enabled, 7: Bed Lift Plunger, 30: Entry Door}, default: "Input {instance}"}
 
   # Lock 6 is both cargo locks. 221 is all locks
   - dgn: LOCK_STATUS
@@ -251,6 +251,9 @@ lights:
        unique_id: coachproxy-light-Driver-Side-Accent-20}
   21: {name: Bedroom Accent, device: Bedroom, icon: "mdi:led-strip",
        unique_id: coachproxy-light-Bedroom-Accent-21}
+  # Not in this coach, but others may have them: rear accent lights 23 and 24, a rear
+  # TV lift (up 45, down 46), a patio awning (out 123, in 124), and front day and
+  # night shades (1 and 2 of the shades below)
   28: {name: Closet Ceiling, device: Closet, unique_id: coachproxy-light-Closet-Ceiling-28}
   73: {name: Exterior Awning, device: Exterior, icon: "mdi:led-strip",
        unique_id: coachproxy-light-Exterior-Awning-73}
@@ -508,10 +511,16 @@ entities:
       - {n: 218, name: Laundry, short: Laundry}
       - {n: 219, name: Front Floor, short: Front-Floor}
 
+  # The plunger under the bed lift: the slide there may only move while this is 1. In
+  # this coach the wires are joined, so 0 means that they came loose
+  - list:
+      - {component: sensor, id: digital-input-7, name: Bed Lift Plunger, device: Digital Inputs,
+         unique_id: coachproxy-input-Input-7-7, topic: DIGITAL_INPUT_STATUS/7, field: position}
+
   - list:
       - {component: sensor, id: "digital-input-{n}", name: "Input {n}", device: Digital Inputs,
          unique_id: "coachproxy-input-Input-{n}-{n}", topic: "DIGITAL_INPUT_STATUS/{n}", field: position}
-    repeat: [{n: 7}, {n: 28}, {n: 97}, {n: 98}, {n: 99}, {n: 100}, {n: 101}, {n: 102}, {n: 103},
+    repeat: [{n: 28}, {n: 97}, {n: 98}, {n: 99}, {n: 100}, {n: 101}, {n: 102}, {n: 103},
              {n: 104}, {n: 129}, {n: 176}, {n: 177}, {n: 178}, {n: 179}]
 
   # Generator
