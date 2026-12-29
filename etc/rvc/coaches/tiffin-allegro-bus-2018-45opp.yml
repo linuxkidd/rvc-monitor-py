@@ -605,8 +605,9 @@ entities:
       - {component: binary_sensor, id: aquahotelectricelement, name: Electric Element, device: AquaHot,
          icon: "mdi:heat-wave", topic: WATERHEATER_STATUS_2/1, base: RVC,
          extra:
-           {value_template: "{{ 'ON' if 1 in [value_json['output status electric low'] | int(0),
-             value_json['output status electric high'] | int(0)] else 'OFF' }}"}}
+           # Not 'output status electric high': this coach leaves that at 0 while the element is on
+           {value_template: "{% if (value_json['electric high element temperature status'] | float) > 0
+             %}ON{% else %}OFF{% endif %}"}}
       - {component: binary_sensor, id: aquahotthermostatdemand, name: Thermostat Demand, device: AquaHot,
          icon: "mdi:heat-wave", topic: WATERHEATER_STATUS/1, base: RVC,
          extra:
@@ -635,8 +636,7 @@ entities:
          field: electric low element temperature status}
       - {id: highelementovercurrent, name: High Element Overcurrent, dgn: WATERHEATER_STATUS_2,
          field: electric high element overcurrent status}
-      - {id: highelementtemperature, name: High Element Overheating, dgn: WATERHEATER_STATUS_2,
-         field: electric high element temperature status}
+      # 'electric high element temperature status' is no fault here: it is on while the element heats
     list:
       - {component: binary_sensor, id: "aquahot{id}", name: "{name}", device: AquaHot, topic: "{dgn}/1", base: RVC,
          extra: {device_class: problem, entity_category: diagnostic,
