@@ -183,7 +183,6 @@
  "homeassistant/binary_sensor/coachproxy/aquahotdcwarning/config": "binary_sensor_aquahotdcwarning",
  "homeassistant/binary_sensor/coachproxy/aquahotpumpovercurrent/config": "binary_sensor_aquahotpumpovercurrent",
  "homeassistant/binary_sensor/coachproxy/aquahotpumptemperature/config": "binary_sensor_aquahotpumptemperature",
- "homeassistant/binary_sensor/coachproxy/aquahotburnerovercurrent/config": "binary_sensor_aquahotburnerovercurrent",
  "homeassistant/binary_sensor/coachproxy/aquahotburnertemperature/config": "binary_sensor_aquahotburnertemperature",
  "homeassistant/binary_sensor/coachproxy/aquahotlowelementovercurrent/config": "binary_sensor_aquahotlowelementovercurrent",
  "homeassistant/binary_sensor/coachproxy/aquahotlowelementtemperature/config": "binary_sensor_aquahotlowelementtemperature",

@@ -628,7 +628,6 @@ entities:
       - {id: dcwarning, name: 12 V Power Low, dgn: WATERHEATER_STATUS, field: dc power warning status}
       - {id: pumpovercurrent, name: Pump Overcurrent, dgn: CIRCULATION_PUMP_STATUS, field: pump overcurrent status}
       - {id: pumptemperature, name: Pump Overheating, dgn: CIRCULATION_PUMP_STATUS, field: pump temperature status}
-      - {id: burnerovercurrent, name: Burner Overcurrent, dgn: WATERHEATER_STATUS_2, field: burner overcurrent status}
       - {id: burnertemperature, name: Burner Overheating, dgn: WATERHEATER_STATUS_2, field: burner temperature status}
       - {id: lowelementovercurrent, name: Low Element Overcurrent, dgn: WATERHEATER_STATUS_2,
          field: electric low element overcurrent status}
@@ -636,7 +635,8 @@ entities:
          field: electric low element temperature status}
       - {id: highelementovercurrent, name: High Element Overcurrent, dgn: WATERHEATER_STATUS_2,
          field: electric high element overcurrent status}
-      # 'electric high element temperature status' is no fault here: it is on while the element heats
+      # 'electric high element temperature status' and 'burner overcurrent status' are no faults here:
+      # they are on while the element heats, also with the burner off
     list:
       - {component: binary_sensor, id: "aquahot{id}", name: "{name}", device: AquaHot, topic: "{dgn}/1", base: RVC,
          extra: {device_class: problem, entity_category: diagnostic,

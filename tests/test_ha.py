@@ -725,7 +725,7 @@ def test_discovery_and_availability(coach):
     service.on_target(service.target, None, {}, 0)
     service.publish_discovery(coach.now)
     sent = coach.take()
-    assert len(sent) == 229 and all(t.startswith("homeassistant/") for t, _ in sent)
+    assert len(sent) == 228 and all(t.startswith("homeassistant/") for t, _ in sent)
     coach.load(1, 0)
     coach.take()
     service.publish_discovery(coach.now)
@@ -740,7 +740,7 @@ def test_discovery_and_availability(coach):
     assert coach.take() == [(status, "online")]
     service.on_target(service.target, None, {}, 0)      # the broker may have lost everything
     service.publish_discovery(coach.now)
-    assert len(coach.take()) == 230
+    assert len(coach.take()) == 229
 
 
 def test_dead_bus_at_the_start_is_offline(coach):
